@@ -23,7 +23,7 @@ export function registerSearchJobsTool(
     "search_jobs",
     {
       description:
-        "Search for job listings across multiple sources (Adzuna, Remotive). " +
+        "Search for job listings across multiple sources (Adzuna, Remotive, RemoteOK, Greenhouse, Lever, We Work Remotely, Jobicy). " +
         "Results are deduplicated and ranked by relevance.",
       inputSchema: z.object({
         query: z
@@ -45,7 +45,9 @@ export function registerSearchJobsTool(
         sources: z
           .array(z.string())
           .optional()
-          .describe("Specific sources to search (e.g. ['adzuna', 'remotive'])"),
+          .describe(
+            "Specific sources to search (e.g. ['adzuna', 'remotive', 'remoteok', 'greenhouse', 'lever', 'weworkremotely', 'jobicy'])"
+          ),
         limit: z
           .number()
           .optional()

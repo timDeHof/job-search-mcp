@@ -4,6 +4,11 @@ import { createAdzunaSource } from "./adzuna.js";
 import { createRemotiveSource } from "./remotive.js";
 import { createIndeedSource } from "./indeed.js";
 import { createLinkedInSource } from "./linkedin.js";
+import { createRemoteOkSource } from "./remoteok.js";
+import { createGreenhouseSource } from "./greenhouse.js";
+import { createLeverSource } from "./lever.js";
+import { createWeworkremotelySource } from "./weworkremotely.js";
+import { createJobicySource } from "./jobicy.js";
 
 /**
  * All available job sources, keyed by name.
@@ -13,6 +18,11 @@ export function createSourceRegistry(config: EnvConfig): Map<string, JobSource> 
   const sources: JobSource[] = [
     createAdzunaSource(config),
     createRemotiveSource(),
+    createRemoteOkSource(),
+    createGreenhouseSource(),
+    createLeverSource(),
+    createWeworkremotelySource(),
+    createJobicySource(),
     createIndeedSource(),
     createLinkedInSource(),
   ];

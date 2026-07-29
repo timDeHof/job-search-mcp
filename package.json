@@ -36,9 +36,11 @@
     "dotenv": "^17.4.2",
     "drizzle-orm": "^0.41.0",
     "esbuild": "^0.28.1",
+    "fast-xml-parser": "^5.10.1",
     "zod": "^4.4.3"
   },
   "devDependencies": {
+    "@flydotio/dockerfile": "^0.7.10",
     "@types/better-sqlite3": "^7.6.13",
     "@types/node": "^26.1.2",
     "drizzle-kit": "^0.30.6",
@@ -48,6 +50,9 @@
   },
   "packageManager": "pnpm@10.26.2",
   "pnpm": {
-    "onlyBuiltDependencies": ["better-sqlite3", "esbuild"]
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "esbuild"
+    ]
   }
 }
