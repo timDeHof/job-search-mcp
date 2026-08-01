@@ -13,6 +13,10 @@ const envSchema = z.object({
   // Defaults
   DEFAULT_COUNTRY: z.string().default("us"),
 
+  // Deduplication
+  // exact: title + company, fuzzy: title similarity + normalized company + location
+  DEDUPE_STRATEGY: z.enum(["exact", "fuzzy", "none"]).default("exact"),
+
   // Database
   DATABASE_PATH: z.string().default("./data/jobs.sqlite"),
 

@@ -1,10 +1,10 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
-import type { JobSource } from "../../sources/types.js";
-import { getAvailableSources } from "../../sources/index.js";
-import { DedupeService } from "../../services/dedupeService.js";
-import { ScoringService } from "../../services/scoringService.js";
-import { logger } from "../../utils/logger.js";
+import type { JobSource } from "../../../sources/types.js";
+import { getAvailableSources } from "../../../sources/index.js";
+import type { DedupeService } from "../../../services/dedupeService.js";
+import { ScoringService } from "../../../services/scoringService.js";
+import { logger } from "../../../utils/logger.js";
 
 /**
  * Register the search_jobs tool.
@@ -14,9 +14,9 @@ import { logger } from "../../utils/logger.js";
  */
 export function registerSearchJobsTool(
   server: McpServer,
-  sourceRegistry: Map<string, JobSource>
+  sourceRegistry: Map<string, JobSource>,
+  dedupeService: DedupeService
 ): void {
-  const dedupe = new DedupeService("exact");
   const scorer = new ScoringService();
 
   server.registerTool(
@@ -111,8 +111,8 @@ export function registerSearchJobsTool(
       const allJobs = results.flatMap((r) => r.jobs);
       const errors = results.filter((r) => r.error).map((r) => `${r.source}: ${r.error}`);
 
-      // Deduplicate and score
-      const uniqueJobs = dedupe.deduplicate(allJobs);
+        // Deduplicate and score
+        const uniqueJobs = dedupeService.deduplicate(allJobs);
       const scored = scorer.score(uniqueJobs, {
         query: args.query,
         location: args.location,

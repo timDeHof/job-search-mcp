@@ -3,6 +3,7 @@ import { McpServer } from "@modelcontextprotocol/server";
 import { loadConfig } from "./config/env.js";
 import { createSourceRegistry } from "./sources/index.js";
 import { JobService } from "./services/jobService.js";
+import { ResumeService } from "./services/resumeService.js";
 import { DedupeService } from "./services/dedupeService.js";
 import { ScoringService } from "./services/scoringService.js";
 import { createMcpServer } from "./mcp/server.js";
@@ -32,7 +33,8 @@ function main(): void {
 
   // ── 4. Initialize services ──
   const jobService = new JobService();
-  const dedupeService = new DedupeService("exact");
+  const resumeService = new ResumeService(jobService);
+  const dedupeService = new DedupeService(config.DEDUPE_STRATEGY);
   const scoringService = new ScoringService();
 
   // ── 5. Initialize job sources ──
@@ -68,6 +70,7 @@ function main(): void {
     config,
     sourceRegistry,
     jobService,
+    resumeService,
     dedupeService,
     scoringService,
   });

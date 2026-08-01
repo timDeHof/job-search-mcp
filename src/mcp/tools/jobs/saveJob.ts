@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
-import { JobService } from "../../services/jobService.js";
-import { logger } from "../../utils/logger.js";
+import { JobService } from "../../../services/jobService.js";
+import { logger } from "../../../utils/logger.js";
 
 /**
  * Register the save_job tool.

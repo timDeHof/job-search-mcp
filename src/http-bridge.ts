@@ -23,16 +23,15 @@ import type { EnvConfig } from "./config/env.js";
 import { loadConfig } from "./config/env.js";
 import { createSourceRegistry } from "./sources/index.js";
 import { JobService } from "./services/jobService.js";
+import { ResumeService } from "./services/resumeService.js";
 import { DedupeService } from "./services/dedupeService.js";
 import { ScoringService } from "./services/scoringService.js";
 import { initDatabase, closeDatabase } from "./db/client.js";
 import { logger, setLogLevel } from "./utils/logger.js";
 
-import { registerSearchJobsTool } from "./mcp/tools/searchJobs.js";
-import { registerGetJobDetailsTool } from "./mcp/tools/getJobDetails.js";
-import { registerSaveJobTool } from "./mcp/tools/saveJob.js";
-import { registerListSavedJobsTool } from "./mcp/tools/listSavedJobs.js";
-import { registerUpdateApplicationStatusTool } from "./mcp/tools/updateApplicationStatus.js";
+import { registerJobsTools } from "./mcp/tools/jobs/index.js";
+import { registerApplicationTools } from "./mcp/tools/applications/index.js";
+import { registerResumeTools } from "./mcp/tools/resumes/index.js";
 
 // ── Bootstrap ──
 
@@ -44,7 +43,8 @@ initDatabase(config.DATABASE_PATH);
 logger.info("http-bridge", "Database initialized");
 
 const jobService = new JobService();
-const dedupeService = new DedupeService("exact");
+const resumeService = new ResumeService(jobService);
+const dedupeService = new DedupeService(config.DEDUPE_STRATEGY);
 const scoringService = new ScoringService();
 const sourceRegistry = createSourceRegistry(config);
 
@@ -68,15 +68,20 @@ const mcpServer = new McpServer({
   version: "1.0.0",
 });
 
-registerSearchJobsTool(mcpServer, sourceRegistry);
-registerGetJobDetailsTool(mcpServer, sourceRegistry);
-registerSaveJobTool(mcpServer, jobService);
-registerListSavedJobsTool(mcpServer, jobService);
-registerUpdateApplicationStatusTool(mcpServer, jobService);
+registerJobsTools(mcpServer, {
+  sourceRegistry,
+  jobService,
+  dedupeService,
+});
+registerApplicationTools(mcpServer, { jobService });
+registerResumeTools(mcpServer, {
+  resumeService,
+  jobService,
+});
 
 logger.info(
   "http-bridge",
-  "MCP server configured with tools: search_jobs, get_job_details, save_job, list_saved_jobs, update_application_status"
+  "MCP server configured with 10 tools: jobs (4), applications (1), resumes (5)"
 );
 
 // ── HTTP transport ──

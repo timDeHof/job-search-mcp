@@ -45,6 +45,27 @@ export const jobs = sqliteTable(
 );
 
 /**
+ * Resumes table — stored resumes for analysis and tailoring.
+ */
+export const resumes = sqliteTable(
+  "resumes",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull().default("default"),
+    content: text("content").notNull(),
+    createdAt: text("created_at")
+      .notNull()
+      .$defaultFn(() => new Date().toISOString()),
+    updatedAt: text("updated_at")
+      .notNull()
+      .$defaultFn(() => new Date().toISOString()),
+  },
+  (table) => [
+    index("idx_resumes_name").on(table.name),
+  ]
+);
+
+/**
  * Applications table — user application tracking.
  */
 export const applications = sqliteTable(

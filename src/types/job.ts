@@ -87,6 +87,35 @@ export interface SearchParams {
   page?: number;
 }
 
+/** A stored resume record. */
+export interface Resume {
+  id: string;
+  name: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Result of analyzing a resume against a job description. */
+export interface ResumeAnalysis {
+  matchScore: number;
+  subScores: {
+    yearsOfExp: number;
+    domainAlignment: number;
+    seniorLanguage: number;
+    careerNarrative: number;
+    keywordDensity: number;
+    formatting: number;
+  };
+  missingKeywords: Array<{ keyword: string; importance: "required" | "preferred" }>;
+  weakAlignment: string[];
+  domainAlignment: { score: number; notes: string };
+  experienceGap: { yearsRequired: number; yearsInRole: number; note: string };
+  atsRisks: string[];
+  senioritySignals: { level: string; evidence: string[] };
+  recommendedSkills: string[];
+}
+
 /** A scored job result after deduplication and ranking. */
 export interface ScoredJob extends Job {
   score: number;

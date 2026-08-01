@@ -98,5 +98,15 @@ function createTables(): void {
 
     CREATE INDEX IF NOT EXISTS idx_applications_job_id ON applications(job_id);
     CREATE INDEX IF NOT EXISTS idx_applications_status ON applications(status);
+
+    CREATE TABLE IF NOT EXISTS resumes (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL DEFAULT 'default',
+      content TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_resumes_name ON resumes(name);
   `);
 }

@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
-import type { JobSource } from "../../sources/types.js";
-import { logger } from "../../utils/logger.js";
+import type { JobSource } from "../../../sources/types.js";
+import { logger } from "../../../utils/logger.js";
 
 /**
  * Register the get_job_details tool.

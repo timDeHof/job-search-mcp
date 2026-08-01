@@ -2,21 +2,24 @@ import { McpServer } from "@modelcontextprotocol/server";
 import type { EnvConfig } from "../config/env.js";
 import { createSourceRegistry } from "../sources/index.js";
 import { JobService } from "../services/jobService.js";
+import { ResumeService } from "../services/resumeService.js";
 import { DedupeService } from "../services/dedupeService.js";
 import { ScoringService } from "../services/scoringService.js";
 import { logger } from "../utils/logger.js";
 
-// Tool registration imports
-import { registerSearchJobsTool } from "./tools/searchJobs.js";
-import { registerGetJobDetailsTool } from "./tools/getJobDetails.js";
-import { registerSaveJobTool } from "./tools/saveJob.js";
-import { registerListSavedJobsTool } from "./tools/listSavedJobs.js";
-import { registerUpdateApplicationStatusTool } from "./tools/updateApplicationStatus.js";
+// Tool registration imports (via domain barrel exports)
+import { registerJobsTools } from "./tools/jobs/index.js";
+import { registerApplicationTools } from "./tools/applications/index.js";
+import { registerResumeTools } from "./tools/resumes/index.js";
+
+// Resource registration import
+import { registerResources } from "./resources.js";
 
 export interface ServerDependencies {
   config: EnvConfig;
   sourceRegistry: Map<string, import("../sources/types.js").JobSource>;
   jobService: JobService;
+  resumeService: ResumeService;
   dedupeService: DedupeService;
   scoringService: ScoringService;
 }
@@ -32,16 +35,27 @@ export function createMcpServer(
     version: "1.0.0",
   });
 
-  // Register all tools
-  registerSearchJobsTool(server, deps.sourceRegistry);
-  registerGetJobDetailsTool(server, deps.sourceRegistry);
-  registerSaveJobTool(server, deps.jobService);
-  registerListSavedJobsTool(server, deps.jobService);
-  registerUpdateApplicationStatusTool(server, deps.jobService);
+    // Register all domain tools
+    registerJobsTools(server, {
+      sourceRegistry: deps.sourceRegistry,
+      jobService: deps.jobService,
+      dedupeService: deps.dedupeService,
+    });
+  registerApplicationTools(server, { jobService: deps.jobService });
+  registerResumeTools(server, {
+    resumeService: deps.resumeService,
+    jobService: deps.jobService,
+  });
+
+  // Register all resources
+  registerResources(server, {
+    jobService: deps.jobService,
+    sourceRegistry: deps.sourceRegistry,
+  });
 
   logger.info(
     "server",
-    "MCP server configured with tools: search_jobs, get_job_details, save_job, list_saved_jobs, update_application_status"
+    "MCP server configured with 10 tools, 6 resources"
   );
 
   return server;

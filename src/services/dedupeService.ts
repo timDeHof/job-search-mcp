@@ -7,11 +7,18 @@ import { logger } from "../utils/logger.js";
 export type DedupeStrategy = "exact" | "fuzzy" | "none";
 
 /**
+ * Fuzzy matching threshold — minimum Jaccard similarity for title tokens
+ * to consider two jobs as the same.
+ */
+const FUZZY_TITLE_THRESHOLD = 0.65;
+
+/**
  * DedupeService removes duplicate job listings from combined results.
  *
- * Deduplication is performed across sources using composite keys:
+ * Strategies:
  * - `exact`: title + company (case-insensitive, trimmed)
- * - `fuzzy`: exact + normalized location comparison
+ * - `fuzzy`: title similarity + normalized company + location proximity
+ * - `none`: pass-through, no deduplication
  */
 export class DedupeService {
   private strategy: DedupeStrategy;
@@ -28,29 +35,11 @@ export class DedupeService {
       return jobs;
     }
 
-    const seen = new Map<string, Job>();
-    const result: Job[] = [];
-
-    for (const job of jobs) {
-      const key = this.makeKey(job);
-
-      if (!seen.has(key)) {
-        seen.set(key, job);
-        result.push(job);
-      } else {
-        logger.debug(
-          "dedupeService",
-          `Removed duplicate: "${job.title}" at ${job.company} (${job.source}:${job.id})`
-        );
-      }
+    if (this.strategy === "exact") {
+      return this.deduplicateExact(jobs);
     }
 
-    const removed = jobs.length - result.length;
-    if (removed > 0) {
-      logger.info("dedupeService", `Removed ${removed} duplicate jobs`);
-    }
-
-    return result;
+    return this.deduplicateFuzzy(jobs);
   }
 
   /**
@@ -61,19 +50,235 @@ export class DedupeService {
     logger.debug("dedupeService", `Strategy set to "${strategy}"`);
   }
 
-  private makeKey(job: Job): string {
-    const title = job.title.toLowerCase().trim();
-    const company = job.company.toLowerCase().trim();
+  // ── Exact strategy ──
 
-    switch (this.strategy) {
-      case "exact":
-        return `${title}|${company}`;
-      case "fuzzy": {
-        const location = (job.location ?? "").toLowerCase().trim().slice(0, 20);
-        return `${title}|${company}|${location}`;
+  private deduplicateExact(jobs: Job[]): Job[] {
+    const seen = new Map<string, Job>();
+    const result: Job[] = [];
+
+    for (const job of jobs) {
+      const key = this.makeExactKey(job);
+
+      if (!seen.has(key)) {
+        seen.set(key, job);
+        result.push(job);
+      } else {
+        this.logRemoved(job);
       }
-      default:
-        return job.id;
+    }
+
+    this.logCount(jobs.length, result.length);
+    return result;
+  }
+
+  private makeExactKey(job: Job): string {
+    const title = job.title.toLowerCase().trim();
+    const company = normalizeCompany(job.company);
+    return `${title}|${company}`;
+  }
+
+  // ── Fuzzy strategy ──
+
+  private deduplicateFuzzy(jobs: Job[]): Job[] {
+    const seen: Job[] = [];
+    const result: Job[] = [];
+
+    for (const job of jobs) {
+      const isDuplicate = seen.some((existing) =>
+        this.isFuzzyDuplicate(job, existing)
+      );
+
+      if (!isDuplicate) {
+        seen.push(job);
+        result.push(job);
+      } else {
+        this.logRemoved(job);
+      }
+    }
+
+    this.logCount(jobs.length, result.length);
+    return result;
+  }
+
+  /**
+   * Compare two jobs using fuzzy criteria:
+   * 1. Normalized company must match
+   * 2. Title Jaccard similarity must meet threshold
+   * 3. Locations must be compatible (token overlap or at least one unknown)
+   */
+  private isFuzzyDuplicate(a: Job, b: Job): boolean {
+    // Company must match after normalization
+    const companyA = normalizeCompany(a.company);
+    const companyB = normalizeCompany(b.company);
+    if (companyA !== companyB) return false;
+
+    // Title must meet similarity threshold
+    const titleSim = jaccardSimilarity(
+      normalizeTitle(a.title),
+      normalizeTitle(b.title)
+    );
+    if (titleSim < FUZZY_TITLE_THRESHOLD) return false;
+
+    // Location compatibility — tokens should overlap or one is unknown
+    if (this.locationsAreCompatible(a.location, b.location)) return true;
+
+    // If locations aren't compatible, check if the title match is very strong
+    // (>= 0.9) to still consider it a duplicate — sometimes location data is poor
+    return titleSim >= 0.9;
+  }
+
+  /**
+   * Check whether two job locations are compatible.
+   * Two locations are compatible if:
+   * - At least one is null/empty, OR
+   * - They share at least one significant token after normalization
+   */
+  private locationsAreCompatible(
+    locA: string | null,
+    locB: string | null
+  ): boolean {
+    if (!locA || !locB) return true;
+
+    const tokensA = tokenizeLocation(locA);
+    const tokensB = tokenizeLocation(locB);
+
+    return tokensA.some((t) => tokensB.includes(t));
+  }
+
+  private logRemoved(job: Job): void {
+    logger.debug(
+      "dedupeService",
+      `Removed duplicate: "${job.title}" at ${job.company} (${job.source}:${job.id})`
+    );
+  }
+
+  private logCount(total: number, kept: number): void {
+    const removed = total - kept;
+    if (removed > 0) {
+      logger.info("dedupeService", `Removed ${removed} duplicate jobs (${kept}/${total} kept)`);
     }
   }
+}
+
+// ── Normalization helpers ──
+
+/**
+ * Normalize a company name by stripping legal suffixes and common noise words.
+ */
+function normalizeCompany(company: string): string {
+  return company
+    .toLowerCase()
+    .trim()
+    .replace(/\./g, "")
+    .replace(/\b(inc|llc|ltd|corp|co|corporation|incorporated|limited|group|technologies|technology|tech|holding|holdings|saas|software|solutions|services|systems|international|intl|global|gmbh|ag|plc|sa|bv|nv|pty|lp|llp)\b/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/**
+ * Normalize a job title by expanding common abbreviations and normalizing synonyms.
+ *
+ * Strategy:
+ * 1. Strip periods (they're almost always from abbreviations like "Sr.")
+ * 2. Expand abbreviated role words (swe → software engineer)
+ * 3. Normalize synonyms (developer → engineer for fuzzy matching)
+ */
+function normalizeTitle(title: string): string {
+  let t = title.toLowerCase().trim();
+
+  // Strip periods — they're almost exclusively from abbreviations (Sr., Jr., etc.)
+  t = t.replace(/\./g, "");
+
+  // Expand common abbreviations
+  const expansions: [RegExp, string][] = [
+    [/\bsr\b/g, "senior"],
+    [/\bjr\b/g, "junior"],
+    [/\bswe\b/g, "software engineer"],
+    [/\bsde\b/g, "software engineer"],
+    [/\bsre\b/g, "site reliability engineer"],
+    [/\bengr?\b/g, "engineer"],
+    [/\bmgr\b/g, "manager"],
+    [/\bdev\b/g, "developer"],
+    [/\bfe\b/g, "frontend"],
+    [/\bbe\b/g, "backend"],
+    [/\bux\b/g, "user experience"],
+    [/\bui\b/g, "user interface"],
+    [/\bml\b/g, "machine learning"],
+    [/\bai\b/g, "artificial intelligence"],
+    [/\bqa\b/g, "quality assurance"],
+    [/\bpm\b/g, "project manager"],
+    [/\bds\b(?!\s+style)/g, "data scientist"],
+    [/\bde\b(?!\s+\w+)/g, "data engineer"],
+    [/\bmle\b/g, "machine learning engineer"],
+  ];
+
+  for (const [pattern, replacement] of expansions) {
+    t = t.replace(pattern, replacement);
+  }
+
+  // Normalize synonyms — map common role synonyms to a canonical term
+  // so "Software Developer" and "Software Engineer" match each other
+  const synonyms: [RegExp, string][] = [
+    [/\bdeveloper\b/g, "engineer"],
+  ];
+
+  for (const [pattern, replacement] of synonyms) {
+    t = t.replace(pattern, replacement);
+  }
+
+  return t;
+}
+
+/**
+ * Tokenize a job title into a set of significant words for similarity comparison.
+ * Removes common filler words.
+ */
+function tokenizeTitle(title: string): Set<string> {
+  const stopWords = new Set([
+    "a", "an", "the", "and", "or", "of", "in", "to", "for", "with",
+    "at", "by", "on", "is", "it", "as", "be", "but", "not",
+  ]);
+
+  const tokens = title
+    .replace(/[^a-z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((t) => t.length > 0 && !stopWords.has(t));
+
+  return new Set(tokens);
+}
+
+/**
+ * Tokenize a location string into significant words.
+ * Splits on comma, spaces, and slashes; removes noise.
+ */
+function tokenizeLocation(location: string): string[] {
+  const noise = new Set([
+    "area", "greater", "metropolitan", "region", "remote",
+    "usa", "united", "states", "uk", "germany", "canada",
+  ]);
+
+  return location
+    .toLowerCase()
+    .replace(/[^a-z\s]/g, " ")
+    .split(/[\s,]+/)
+    .filter((t) => t.length > 2 && !noise.has(t))
+    .map((t) => t.trim());
+}
+
+/**
+ * Compute Jaccard similarity between two strings (tokenized on words).
+ */
+function jaccardSimilarity(a: string, b: string): number {
+  const setA = tokenizeTitle(a);
+  const setB = tokenizeTitle(b);
+
+  if (setA.size === 0 && setB.size === 0) return 1;
+
+  let intersection = 0;
+  for (const token of setA) {
+    if (setB.has(token)) intersection++;
+  }
+
+  const union = setA.size + setB.size - intersection;
+  return union === 0 ? 0 : intersection / union;
 }

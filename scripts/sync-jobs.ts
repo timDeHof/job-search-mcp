@@ -89,7 +89,7 @@ async function main(): Promise<void> {
 
   const sourceRegistry = createSourceRegistry(config);
   const jobService = new JobService();
-  const dedupe = new DedupeService("exact");
+  const dedupe = new DedupeService(config.DEDUPE_STRATEGY);
   const scorer = new ScoringService();
 
   const sources = cli.sources

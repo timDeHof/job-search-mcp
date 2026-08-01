@@ -1,8 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
-import { JobService } from "../../services/jobService.js";
-import type { ApplicationStatus } from "../../types/job.js";
-import { logger } from "../../utils/logger.js";
+import { JobService } from "../../../services/jobService.js";
+import type { ApplicationStatus } from "../../../types/job.js";
+import { logger } from "../../../utils/logger.js";
 
 /**
  * Register the update_application_status tool.
