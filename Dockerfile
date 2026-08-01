@@ -30,6 +30,6 @@ ENV NODE_ENV=production
 # Run as non-root user
 USER node
 
-EXPOSE 3000
+EXPOSE 3456
 
-CMD ["node", "dist/index.js"]
+CMD ["node", "dist/http-bridge.js"]

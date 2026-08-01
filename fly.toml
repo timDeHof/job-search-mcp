@@ -7,6 +7,11 @@ app = 'job-search-mcp'
 primary_region = 'iad'
 
 [build]
+
+[env]
+  # Persist SQLite on the /data volume mount instead of the ephemeral /app/data
+  DATABASE_PATH = '/data/jobs.sqlite'
+
 [processes]
   app = 'node dist/http-bridge.js'
 
