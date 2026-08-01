@@ -1,0 +1,31 @@
+# ── Dependencies ──
+node_modules/
+.pnpm-store/
+
+# ── Build output ──
+dist/
+
+# ── Database ──
+data/*.sqlite
+data/*.sqlite-wal
+data/*.sqlite-shm
+
+# ── Drizzle ──
+drizzle/
+
+# ── Environment ──
+.env
+.env.local
+
+# ── IDE ──
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# ── Debug logs ──
+*.log
+.playwright-mcp
+.vscode
+data
