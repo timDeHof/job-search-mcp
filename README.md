@@ -9,18 +9,39 @@ A modular, extensible MCP (Model Context Protocol) server for searching, saving,
 - **Application tracking** — Track jobs through your pipeline: saved → applied → interviewing → offer → rejected → archived.
 - **Smart scoring** — Results are scored and ranked by relevance to your search query based on title, company, description, location, remote-friendliness, salary, and recency.
 - **Deduplication** — Configurable dedup strategies (exact, fuzzy, none) to remove duplicate listings across sources.
-- **MCP-compatible** — Exposes all functionality as MCP tools consumable by any MCP host (Claude, VS Code, etc.).
+- **Resume analysis & tailoring** — Rule-based gap analysis (keyword match, domain alignment, ATS risk detection, seniority signals), template-based resume rewriting, and cover letter generation (3 tones).
+- **MCP Resources** — 6 read-only endpoints exposing stats, saved jobs, applications pipeline, and source health as MCP resources.
+- **HTTP + stdio transport** — Supports both stdio (Claude Desktop, OpenCode, VS Code) and HTTP (Manus, custom connectors, hosted deployments).
 - **Docker support** — Multi-stage Docker build for easy deployment.
+- **Fly.io ready** — `fly.toml` and GitHub Actions workflow included for one-command deployment.
 
 ## MCP Tools
 
-| Tool | Description |
+| Domain | Tool | Description |
+|---|---|---|
+| **Jobs** | `search_jobs` | Search across all configured job sources with dedup and relevance scoring |
+| | `get_job_details` | Fetch full details for a specific job listing from its source |
+| | `save_job` | Save a job to the local database |
+| | `list_saved_jobs` | List saved jobs with optional status filtering |
+| **Applications** | `update_application_status` | Track pipeline: saved → applied → interviewing → offer → rejected → archived |
+| **Resumes** | `store_resume` | Store or update a resume by name |
+| | `get_resume` | Retrieve a stored resume |
+| | `analyze_resume` | Gap analysis against a job: keyword match, domain alignment, ATS risks, seniority signals |
+| | `tailor_resume` | Template-based rewriting — weave keywords into summary, reorder bullets, prioritize skills |
+| | `generate_cover_letter` | Generate a cover letter from resume alignment with a job (professional / enthusiastic / concise) |
+
+## MCP Resources
+
+Resources provide read-only views of the server's data via MCP's resource protocol:
+
+| Resource URI | Description |
 |---|---|
-| `search_jobs` | Search across all configured job sources with optional dedup and relevance scoring |
-| `get_job_details` | Fetch full details for a specific job listing from its source |
-| `save_job` | Save a job to the local database |
-| `list_saved_jobs` | List saved jobs with optional status filtering (saved/applied/interviewing/offer/rejected/archived) |
-| `update_application_status` | Update the application status of a saved job |
+| `jobs://stats/summary` | Aggregate statistics: total saved, by source, by status, remote/onsite count, salary coverage |
+| `jobs://saved/list` | All saved jobs enriched with application status |
+| `jobs://saved/{id}` | Single job with full details + application info |
+| `jobs://applications/list` | Full application pipeline with job details |
+| `jobs://applications/by-status/{status}` | Applications filtered by pipeline stage (saved/applied/interviewing/offer/rejected/archived) |
+| `jobs://sources/list` | Configured sources and their availability |
 
 ## Architecture
 
@@ -29,23 +50,23 @@ src/
 ├── config/          # Environment configuration with Zod validation
 │   └── env.ts
 ├── db/              # Database layer (Drizzle ORM + better-sqlite3)
-│   ├── client.ts
-│   └── schema.ts
+│   ├── client.ts    # Init, get, close — auto-creates tables on first run
+│   └── schema.ts    # jobs, resumes, applications tables
 ├── mcp/
-│   ├── server.ts    # MCP server factory
-│   └── tools/       # Individual MCP tool implementations
-│       ├── searchJobs.ts
-│       ├── getJobDetails.ts
-│       ├── saveJob.ts
-│       ├── listSavedJobs.ts
-│       └── updateApplicationStatus.ts
+│   ├── server.ts    # MCP server factory — wires all tools + resources
+│   ├── resources.ts # 6 read-only MCP resources (stats, jobs, apps, sources)
+│   └── tools/
+│       ├── jobs/          # 4 job tools
+│       ├── applications/  # 1 application tracking tool
+│       └── resumes/       # 5 resume analysis tools
 ├── services/        # Business logic layer
 │   ├── jobService.ts
+│   ├── resumeService.ts   # CRUD + rule-based analysis (keyword extraction, scoring, ATS checks)
 │   ├── dedupeService.ts
 │   └── scoringService.ts
 ├── sources/         # Job source adapters (plugin pattern)
 │   ├── types.ts     # JobSource interface
-│   ├── index.ts     # Source registry
+│   ├── index.ts     # Source registry factory
 │   ├── adzuna.ts
 │   ├── remotive.ts
 │   ├── indeed.ts    # Stub — ready for implementation
@@ -55,13 +76,14 @@ src/
 ├── utils/           # Shared utilities
 │   ├── logger.ts
 │   └── normalize.ts
-└── index.ts         # Entry point
+├── index.ts         # Stdio entry point
+└── http-bridge.ts   # HTTP transport entry point
 ```
 
 ### Data Flow
 
 ```
-MCP Host (Claude, etc.)
+MCP Host (Claude Desktop, OpenCode, VS Code, Manus, etc.)
     │
     ▼
 src/index.ts ──→ loadConfig() ──→ initDatabase()
@@ -71,13 +93,17 @@ src/index.ts ──→ loadConfig() ──→ initDatabase()
     │                              src/sources/*
     │
     ▼
-src/mcp/server.ts ──→ 5 tool handlers
+src/mcp/server.ts ──→ 10 tool handlers + 6 resource endpoints
     │
-    ├── search_jobs  → sources (parallel) → dedupe → score → return
-    ├── get_job_details → single source lookup
-    ├── save_job → jobService.saveJob()
-    ├── list_saved_jobs → jobService.searchLocal()
-    └── update_application_status → jobService.saveApplication()
+    ├── Jobs:      search_jobs → sources (parallel) → dedupe → score → return
+    │              get_job_details → single source lookup
+    │              save_job → jobService.saveJob()
+    │              list_saved_jobs → jobService.searchLocal()
+    ├── Apps:      update_application_status → jobService.saveApplication()
+    └── Resumes:   store/get → resumeService
+                   analyze → resumeService.analyzeResume() (rule-based)
+                   tailor → template-based rewrite
+                   generate_cover_letter → template-based composition
 ```
 
 ## Prerequisites
@@ -107,6 +133,15 @@ cp .env.example .env
 
 Copy `.env.example` to `.env` and fill in the required values:
 
+| Variable | Required | Default | Description |
+|---|---|---|---|
+| `ADZUNA_APP_ID` | Yes | — | Adzuna API application ID |
+| `ADZUNA_APP_KEY` | Yes | — | Adzuna API key |
+| `DATABASE_PATH` | No | `./data/jobs.sqlite` | SQLite database path |
+| `DEFAULT_COUNTRY` | No | `us` | Default country for job searches |
+| `DEDUPE_STRATEGY` | No | `exact` | Duplicate detection: `exact`, `fuzzy`, or `none` |
+| `LOG_LEVEL` | No | `info` | Log level: debug, info, warn, error |
+
 ```env
 # Required: Adzuna API credentials
 ADZUNA_APP_ID=your_app_id_here
@@ -114,6 +149,10 @@ ADZUNA_APP_KEY=your_app_key_here
 
 # Optional: Default search country (default: "us")
 DEFAULT_COUNTRY=us
+
+# Optional: Duplicate detection strategy (default: "exact")
+# exact = title + company, fuzzy = title similarity + normalized company + location, none = keep all
+# DEDUPE_STRATEGY=exact
 
 # Optional: Database path (default: "./data/jobs.sqlite")
 # DATABASE_PATH=./data/jobs.sqlite
@@ -127,8 +166,11 @@ DEFAULT_COUNTRY=us
 ### Development
 
 ```bash
-# Start the MCP server in development mode
+# Start the MCP server in stdio mode (Claude Desktop, OpenCode, etc.)
 pnpm dev
+
+# Start the MCP server in HTTP mode (Manus, custom connectors)
+pnpm dev:http
 
 # Run the test suite
 pnpm test
@@ -143,8 +185,14 @@ pnpm test:watch
 # Build TypeScript
 pnpm build
 
-# Start the compiled server
+# Start stdio mode (compiled)
 pnpm start
+
+# Start HTTP mode (compiled)
+pnpm start:http
+
+# HTTP server listens on http://localhost:3456/mcp
+# Health check at http://localhost:3456/health
 ```
 
 ### CLI Sync Script
@@ -165,6 +213,7 @@ pnpm inspector
 
 ### Docker
 
+**Stdio mode:**
 ```bash
 # Build the image
 docker build -t job-search-mcp .
@@ -179,11 +228,30 @@ docker run -i --init \
 
 The `-i` flag is required for stdio-based MCP communication. Mount `/app/data` to persist the SQLite database outside the container.
 
+**HTTP mode:**
+```bash
+docker run -d --init --name job-search-mcp \
+  -p 3456:3456 \
+  -e ADZUNA_APP_ID=your_id \
+  -e ADZUNA_APP_KEY=your_key \
+  -e PORT=3456 \
+  job-search-mcp \
+  node dist/http-bridge.js
+```
+
+### Fly.io
+
+```bash
+# Deploy to Fly.io using the included fly.toml
+fly launch --copy-config
+fly deploy
+```
+
+The GitHub Actions workflow in `.github/workflows/fly-deploy.yml` automatically deploys on pushes to the main branch.
+
 ### MCP Host Configuration
 
-To use this server with an MCP host (Claude Desktop, VS Code, etc.), add it to your MCP configuration:
-
-**Claude Desktop (`claude_desktop_config.json`):**
+**Stdio (Claude Desktop, VS Code, OpenCode):**
 ```json
 {
   "mcpServers": {
@@ -199,13 +267,26 @@ To use this server with an MCP host (Claude Desktop, VS Code, etc.), add it to y
 }
 ```
 
+**HTTP (hosted deployment):**
+```json
+{
+  "mcpServers": {
+    "job-search": {
+      "url": "https://your-app.fly.dev/mcp"
+    }
+  }
+}
+```
+
 ## Project Scripts
 
 | Script | Description |
 |---|---|
 | `pnpm build` | Compile TypeScript to `dist/` |
-| `pnpm dev` | Run with `tsx` for development |
-| `pnpm start` | Run compiled production build |
+| `pnpm dev` | Run stdio mode with `tsx` for development |
+| `pnpm dev:http` | Run HTTP mode with `tsx` for development |
+| `pnpm start` | Run compiled stdio production build |
+| `pnpm start:http` | Run compiled HTTP production build |
 | `pnpm test` | Run all tests with Vitest |
 | `pnpm test:watch` | Run tests in watch mode |
 | `pnpm sync` | CLI sync script (`--query "..." --sources ...`) |
@@ -220,9 +301,10 @@ The project uses **SQLite** via `better-sqlite3` with **Drizzle ORM**.
 
 - Database file: `./data/jobs.sqlite` (configurable via `DATABASE_PATH`)
 - Tables are auto-created on first run (`CREATE TABLE IF NOT EXISTS`)
-- Schema is defined in `src/db/schema.ts` with two tables:
+- Schema is defined in `src/db/schema.ts` with three tables:
   - **`jobs`** — Normalized job listings with indices on title, company, and source
   - **`applications`** — Application tracking records with foreign key to jobs and cascade delete
+  - **`resumes`** — Stored resume content indexed by name
 
 ## Adding a New Job Source
 
@@ -323,6 +405,74 @@ Update the application tracking status for a saved job.
 - `notes` (string, optional) — Application notes
 
 **Output:** The updated application record.
+
+### store_resume
+
+Store or update a resume.
+
+**Input:**
+- `content` (string, required) — Full resume text
+- `name` (string, optional) — Resume name (default: "default")
+
+**Output:** The stored resume record with timestamps.
+
+### get_resume
+
+Retrieve a stored resume.
+
+**Input:**
+- `name` (string, optional) — Resume name (default: "default")
+
+**Output:** Resume content with timestamps, or null if not found.
+
+### analyze_resume
+
+Run a gap analysis of a resume against a job description.
+
+Analysis covers six dimensions, each scored 0-100:
+- **Years of experience** — Does the resume meet the JD's years requirement?
+- **Domain alignment** — How many industry/domain terms in the JD appear in the resume?
+- **Senior language** — Does the resume use senior-level signals (lead, owned, designed, strategy)?
+- **Career narrative** — Is the resume well-structured with sections, metrics, and progression?
+- **Keyword density** — What percentage of JD-required keywords are present in the resume?
+- **Formatting** — ATS-friendly? Checks for special characters, tables, images, pipe layouts.
+
+Also detects:
+- Missing keywords (required vs preferred)
+- Weak alignment areas
+- ATS parsing risks
+- Seniority level (junior / mid-level / senior)
+
+**Input:**
+- `resumeContent` (string, required) — The resume text to analyze
+- `jobId` (string, required) — The job ID from a saved job listing
+
+**Output:** Detailed analysis report with scores, missing keywords, ATS risks, and recommendations.
+
+### tailor_resume
+
+Rewrite a resume to better match a job description.
+
+Template-based approach: weaves missing keywords into the summary, reorders experience bullets to favor JD-relevant items, and adjusts the skills section to prioritize matching technologies.
+
+**Input:**
+- `resumeName` (string, optional) — Resume to use (default: "default")
+- `jobId` (string, required) — Target job ID
+- `format` (enum: "markdown" | "plain", optional) — Output format (default: "markdown")
+
+**Output:** Tailored resume text with placeholders for name/contact info.
+
+### generate_cover_letter
+
+Generate a cover letter from a resume's alignment with a job.
+
+**Input:**
+- `resumeName` (string, optional) — Resume to use (default: "default")
+- `jobId` (string, required) — Target job ID
+- `tone` (enum: "professional" | "enthusiastic" | "concise", optional) — Tone (default: "professional")
+- `format` (enum: "markdown" | "plain", optional) — Output format (default: "markdown")
+
+**Output:** A complete cover letter ready for review.
 
 ## License
 
