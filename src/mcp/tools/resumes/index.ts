@@ -18,10 +18,12 @@ export interface ResumeToolDependencies {
 export function registerResumeTools(
   server: McpServer,
   deps: ResumeToolDependencies
-): void {
-  registerStoreResumeTool(server, deps.resumeService);
-  registerGetResumeTool(server, deps.resumeService);
-  registerAnalyzeResumeTool(server, deps.resumeService);
-  registerTailorResumeTool(server, deps.resumeService);
-  registerGenerateCoverLetterTool(server, deps.resumeService, deps.jobService);
+): string[] {
+  const names: string[] = [];
+  names.push(...registerStoreResumeTool(server, deps.resumeService));
+  names.push(...registerGetResumeTool(server, deps.resumeService));
+  names.push(...registerAnalyzeResumeTool(server, deps.resumeService));
+  names.push(...registerTailorResumeTool(server, deps.resumeService));
+  names.push(...registerGenerateCoverLetterTool(server, deps.resumeService, deps.jobService));
+  return names;
 }

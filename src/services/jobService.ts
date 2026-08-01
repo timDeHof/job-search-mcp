@@ -1,4 +1,4 @@
-import { eq, like, desc, and, or, sql } from "drizzle-orm";
+import { eq, like, desc, and, or, sql, inArray } from "drizzle-orm";
 import { getDatabase } from "../db/client.js";
 import { jobs, applications } from "../db/schema.js";
 import type { Job, SearchParams, Application, ApplicationStatus } from "../types/job.js";
@@ -86,13 +86,22 @@ export class JobService {
   }
 
   /**
+   * Get multiple jobs by ID.
+   */
+  async getJobsByIds(ids: string[]): Promise<Job[]> {
+    if (ids.length === 0) return [];
+    const db = getDatabase();
+    const rows = await db.select().from(jobs).where(inArray(jobs.id, ids));
+    return rows.map(mapRowToJob);
+  }
+
+  /**
    * Search saved jobs in the local database.
    */
   async searchLocal(params: SearchParams): Promise<{ jobs: Job[]; total: number }> {
     const db = getDatabase();
-    const limit = params.limit || 20;
+    const limit = params.limit;
     const page = params.page || 1;
-    const offset = (page - 1) * limit;
 
     const conditions = [];
 
@@ -117,16 +126,22 @@ export class JobService {
       );
     }
 
+    if (params.jobIds && params.jobIds.length > 0) {
+      conditions.push(inArray(jobs.id, params.jobIds));
+    }
+
     const where = conditions.length > 0 ? and(...conditions) : undefined;
 
+    const baseQuery = db
+      .select()
+      .from(jobs)
+      .where(where)
+      .orderBy(desc(jobs.createdAt));
+
     const [rows, countResult] = await Promise.all([
-      db
-        .select()
-        .from(jobs)
-        .where(where)
-        .orderBy(desc(jobs.createdAt))
-        .limit(limit)
-        .offset(offset),
+      limit !== undefined
+        ? baseQuery.limit(limit).offset((page - 1) * limit)
+        : baseQuery,
       db
         .select({ count: sql<number>`count(*)` })
         .from(jobs)
@@ -236,6 +251,19 @@ export class JobService {
       .where(eq(applications.id, id))
       .limit(1);
     return result.length > 0 ? mapRowToApplication(result[0]) : null;
+  }
+
+  /**
+   * Get applications for multiple job IDs.
+   */
+  async getApplicationsByJobIds(jobIds: string[]): Promise<Application[]> {
+    if (jobIds.length === 0) return [];
+    const db = getDatabase();
+    const rows = await db
+      .select()
+      .from(applications)
+      .where(inArray(applications.jobId, jobIds));
+    return rows.map(mapRowToApplication);
   }
 }
 

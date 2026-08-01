@@ -12,6 +12,7 @@ const REQUIRED = {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 describe("loadConfig", () => {
@@ -26,6 +27,10 @@ describe("loadConfig", () => {
   it("applies defaults for optional values", () => {
     vi.stubEnv("ADZUNA_APP_ID", REQUIRED.ADZUNA_APP_ID);
     vi.stubEnv("ADZUNA_APP_KEY", REQUIRED.ADZUNA_APP_KEY);
+    vi.stubEnv("DEFAULT_COUNTRY", undefined);
+    vi.stubEnv("DEDUPE_STRATEGY", undefined);
+    vi.stubEnv("LOG_LEVEL", undefined);
+    vi.stubEnv("DATABASE_PATH", undefined);
     const config = loadConfig();
     expect(config.DEFAULT_COUNTRY).toBe("us");
     expect(config.DEDUPE_STRATEGY).toBe("exact");

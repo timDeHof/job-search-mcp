@@ -77,6 +77,13 @@ export function createWeworkremotelySource(): JobSource {
           // Derive ID from the URL slug (last segment of the URL path)
           const idSlug = guid.split("/").pop() || guid;
 
+          // Parse pubDate defensively — some feed items carry a malformed date
+          const parsedPubDate = pubDate ? new Date(pubDate) : null;
+          const publishedAt =
+            parsedPubDate && !Number.isNaN(parsedPubDate.getTime())
+              ? parsedPubDate.toISOString()
+              : null;
+
           // Strip HTML for the truncated description
           const plainDesc = rawHtmlDesc.replace(/<[^>]*>/g, "").trim();
 
@@ -91,7 +98,7 @@ export function createWeworkremotelySource(): JobSource {
             description: truncate(plainDesc, 500),
             descriptionFull: plainDesc || null,
             url: link,
-            publishedAt: pubDate ? new Date(pubDate).toISOString() : null,
+            publishedAt,
             source: "weworkremotely",
             isRemote: true, // All We Work Remotely listings are remote
             category,

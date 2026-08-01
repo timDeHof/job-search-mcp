@@ -2,8 +2,18 @@ import { eq, desc } from "drizzle-orm";
 import { getDatabase } from "../db/client.js";
 import { resumes } from "../db/schema.js";
 import type { Resume, ResumeAnalysis } from "../types/job.js";
+export type { ResumeAnalysis } from "../types/job.js";
 import { JobService } from "./jobService.js";
 import { logger } from "../utils/logger.js";
+
+export const SCORE_WEIGHTS = {
+  yearsOfExp: 0.2,
+  domainAlignment: 0.2,
+  seniorLanguage: 0.15,
+  careerNarrative: 0.15,
+  keywordDensity: 0.15,
+  formatting: 0.15,
+} as const;
 
 /**
  * ResumeService handles storage, retrieval, and analysis of resumes
@@ -21,41 +31,27 @@ export class ResumeService {
     const db = getDatabase();
     const now = new Date().toISOString();
 
-    const existing = await db
-      .select()
-      .from(resumes)
-      .where(eq(resumes.name, name))
-      .limit(1);
-
-    if (existing.length > 0) {
-      await db
-        .update(resumes)
-        .set({ content, updatedAt: now })
-        .where(eq(resumes.id, existing[0].id));
-
-      logger.info("resumeService", `Updated resume "${name}"`);
-
-      return {
-        id: existing[0].id,
-        name: existing[0].name,
-        content,
-        createdAt: existing[0].createdAt,
-        updatedAt: now,
-      };
-    }
-
     const id = `resume_${name}_${Date.now()}`;
-    await db.insert(resumes).values({
-      id,
-      name,
-      content,
-      createdAt: now,
-      updatedAt: now,
-    });
+    const rows = await db
+      .insert(resumes)
+      .values({ id, name, content, createdAt: now, updatedAt: now })
+      .onConflictDoUpdate({
+        target: resumes.name,
+        set: { content, updatedAt: now },
+      })
+      .returning();
+
+    const row = rows[0];
 
     logger.info("resumeService", `Stored resume "${name}"`);
 
-    return { id, name, content, createdAt: now, updatedAt: now };
+    return {
+      id: row.id,
+      name: row.name,
+      content: row.content,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
   }
 
   /**
@@ -130,8 +126,6 @@ export class ResumeService {
     }
 
     const jdText = `${job.title}\n${job.description}\n${job.descriptionFull ?? ""}`;
-    const resumeLower = resumeContent.toLowerCase();
-    const jdLower = jdText.toLowerCase();
 
     // ── Build keyword sets ──
 
@@ -139,20 +133,19 @@ export class ResumeService {
       extractKeywords(jdText);
 
     const matchedRequired = requiredKeywords.filter((kw) =>
-      resumeLower.includes(kw.toLowerCase())
+      containsKeyword(resumeContent, kw)
     );
     const matchedPreferred = preferredKeywords.filter((kw) =>
-      resumeLower.includes(kw.toLowerCase())
+      containsKeyword(resumeContent, kw)
     );
     const missingRequired = requiredKeywords.filter(
-      (kw) => !resumeLower.includes(kw.toLowerCase())
+      (kw) => !containsKeyword(resumeContent, kw)
     );
     const missingPreferred = preferredKeywords.filter(
-      (kw) => !resumeLower.includes(kw.toLowerCase())
+      (kw) => !containsKeyword(resumeContent, kw)
     );
 
     const matchedRequiredCount = matchedRequired.length;
-    const totalRequired = requiredKeywords.length || 1;
 
     // ── Experience gap ──
 
@@ -167,7 +160,7 @@ export class ResumeService {
 
     const domainKeywords = extractDomainTerms(jdText);
     const matchedDomains = domainKeywords.filter((d) =>
-      resumeLower.includes(d.toLowerCase())
+      containsKeyword(resumeContent, d)
     );
     const domainScore = Math.min(
       100,
@@ -188,10 +181,10 @@ export class ResumeService {
       "under supervision", "trainee",
     ];
     const seniorFound = seniorPhrases.filter((p) =>
-      resumeLower.includes(p)
+      containsKeyword(resumeContent, p)
     );
     const juniorFound = juniorPhrases.filter((p) =>
-      resumeLower.includes(p)
+      containsKeyword(resumeContent, p)
     );
 
     let seniorityLevel = "mid-level";
@@ -231,9 +224,9 @@ export class ResumeService {
     const domainAlignmentScore = domainScore;
 
     // Senior-level language (15%)
-    const seniorScore = Math.min(
-      100,
-      50 + 10 * netSeniority
+    const seniorScore = Math.max(
+      0,
+      Math.min(100, 50 + 10 * netSeniority)
     );
 
     // Career narrative (15%) — heuristic based on resume length and section structure
@@ -247,10 +240,13 @@ export class ResumeService {
     );
 
     // ATS keyword density (15%)
-    const keywordScore = Math.min(
-      100,
-      Math.floor(100 * (matchedRequiredCount / totalRequired))
-    );
+    const keywordScore =
+      requiredKeywords.length === 0
+        ? 100
+        : Math.min(
+            100,
+            Math.floor(100 * (matchedRequiredCount / requiredKeywords.length))
+          );
 
     // Formatting (15%)
     let formatScore = 85;
@@ -259,12 +255,12 @@ export class ResumeService {
     formatScore = Math.max(20, formatScore);
 
     const overallScore = Math.round(
-      yearsScore * 0.2 +
-        domainAlignmentScore * 0.2 +
-        seniorScore * 0.15 +
-        narrativeScore * 0.15 +
-        keywordScore * 0.15 +
-        formatScore * 0.15
+      yearsScore * SCORE_WEIGHTS.yearsOfExp +
+        domainAlignmentScore * SCORE_WEIGHTS.domainAlignment +
+        seniorScore * SCORE_WEIGHTS.seniorLanguage +
+        narrativeScore * SCORE_WEIGHTS.careerNarrative +
+        keywordScore * SCORE_WEIGHTS.keywordDensity +
+        formatScore * SCORE_WEIGHTS.formatting
     );
 
     return {
@@ -302,7 +298,7 @@ export class ResumeService {
       },
       experienceGap: {
         yearsRequired,
-        yearsInRole: yearsInResume,
+        yearsInResume,
         note: expGapNote,
       },
       atsRisks,
@@ -320,7 +316,6 @@ export class ResumeService {
               : ["No strong seniority signals detected"],
       },
       recommendedSkills: [
-        ...matchedPreferred,
         ...missingRequired,
         ...missingPreferred,
       ].slice(0, 10),
@@ -397,6 +392,19 @@ const DOMAIN_TERMS = [
 ];
 
 /**
+ * Case-insensitive keyword match with Unicode word boundaries, so "junior"
+ * does not match "juniors" and "java" does not match "javascript".
+ */
+function containsKeyword(text: string, keyword: string): boolean {
+  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(
+    `(^|[^\\p{L}\\p{N}])${escaped}([^\\p{L}\\p{N}]|$)`,
+    "iu"
+  );
+  return pattern.test(text);
+}
+
+/**
  * Extract tech keywords and domain terms from a job description.
  */
 function extractKeywords(
@@ -406,28 +414,22 @@ function extractKeywords(
   preferredKeywords: string[];
   allJdKeywords: string[];
 } {
-  const jdLower = jdText.toLowerCase();
-
-  const foundKeywords = TECH_KEYWORDS.filter((kw) => jdLower.includes(kw));
+  const foundKeywords = TECH_KEYWORDS.filter((kw) => containsKeyword(jdText, kw));
 
   // Identify "must-have" vs "nice-to-have" keywords
   // Keywords near "required", "must", "need" are classified as required
-  const sentences = jdText.split(/[.!?\n]+/);
+  const sentences = jdText.split(/\n+|!+|\?+|\.+(?=[ \t]+[A-Z0-9]|$)/);
   const requiredKeywords: string[] = [];
   const preferredKeywords: string[] = [];
 
   for (const kw of foundKeywords) {
-    const kwLower = kw.toLowerCase();
     // Check if any sentence containing this keyword also has requirement language
-    const inRequiredContext = sentences.some((s) => {
-      const sLower = s.toLowerCase();
-      return (
-        sLower.includes(kwLower) &&
-        /(required|must have|must-have|need|essential|prerequisite|minimum|require)/.test(
-          sLower
-        )
-      );
-    });
+    const inRequiredContext = sentences.some((s) =>
+      containsKeyword(s, kw) &&
+      /(required|must have|must-have|need|essential|prerequisite|minimum|require)/.test(
+        s.toLowerCase()
+      )
+    );
 
     if (inRequiredContext) {
       requiredKeywords.push(kw);
@@ -455,8 +457,7 @@ function extractKeywords(
  * Extract domain terms from a job description.
  */
 function extractDomainTerms(jdText: string): string[] {
-  const jdLower = jdText.toLowerCase();
-  return DOMAIN_TERMS.filter((term) => jdLower.includes(term));
+  return DOMAIN_TERMS.filter((term) => containsKeyword(jdText, term));
 }
 
 /**
@@ -466,9 +467,9 @@ function extractDomainTerms(jdText: string): string[] {
 function estimateYearsOfExp(resumeText: string): number {
   const text = resumeText;
 
-  // Try "N+ years of experience" patterns  
+  // Try "N+ years of experience" patterns
   const yearPatterns = [
-    /(\d+)\+?\s*(?:plus\s*)?years?\s*(?:of\s*)?(?:experience|exp)?/i,
+    /(\d+)\+?\s*(?:plus\s*)?years?\s*(?:of\s*)?(?:experience|exp)/i,
     /(\d+)\+?\s*yr\s*(?:of\s*)?exp/i,
     /experience\s*(?:of\s*)?(\d+)\+?\s*years?/i,
   ];
@@ -483,15 +484,36 @@ function estimateYearsOfExp(resumeText: string): number {
   const ranges = text.match(dateRangePattern);
 
   if (ranges && ranges.length > 0) {
-    let totalYears = 0;
+    // Build [start, end] intervals (end = last listed year, or current year
+    // for "present"/"current"/"now").
+    const intervals: Array<[number, number]> = [];
     for (const range of ranges) {
       const years = range.match(/20\d{2}/g);
-      if (years && years.length >= 2) {
-        totalYears += parseInt(years[years.length - 1], 10) - parseInt(years[0], 10);
-      } else if (years && years.length === 1) {
-        totalYears += new Date().getFullYear() - parseInt(years[0], 10);
+      const start = years ? parseInt(years[0], 10) : 0;
+      const end =
+        years && years.length >= 2
+          ? parseInt(years[years.length - 1], 10)
+          : new Date().getFullYear();
+      intervals.push([start, end]);
+    }
+
+    // Sort by start, then merge overlapping/adjacent intervals so shared
+    // employment periods are not double-counted.
+    intervals.sort((a, b) => a[0] - b[0]);
+    const merged: Array<[number, number]> = [];
+    for (const [start, end] of intervals) {
+      const last = merged[merged.length - 1];
+      if (last && start <= last[1] + 1) {
+        last[1] = Math.max(last[1], end);
+      } else {
+        merged.push([start, end]);
       }
     }
+
+    const totalYears = merged.reduce(
+      (sum, [start, end]) => sum + Math.max(0, end - start),
+      0
+    );
     return Math.max(1, Math.round(totalYears));
   }
 

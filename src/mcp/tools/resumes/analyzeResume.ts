@@ -1,7 +1,21 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
-import { ResumeService } from "../../../services/resumeService.js";
+import {
+  ResumeService,
+  SCORE_WEIGHTS,
+  type ResumeAnalysis,
+} from "../../../services/resumeService.js";
+import { resolveResumeContent } from "./resolveResumeContent.js";
 import { logger } from "../../../utils/logger.js";
+
+const DIMENSION_LABELS: Record<string, string> = {
+  yearsOfExp: "Years of Experience",
+  domainAlignment: "Domain Alignment",
+  seniorLanguage: "Senior-Level Language",
+  careerNarrative: "Career Narrative",
+  keywordDensity: "ATS Keyword Density",
+  formatting: "Formatting",
+};
 
 /**
  * Register the analyze_resume tool.
@@ -14,7 +28,7 @@ import { logger } from "../../../utils/logger.js";
 export function registerAnalyzeResumeTool(
   server: McpServer,
   resumeService: ResumeService
-): void {
+): string[] {
   server.registerTool(
     "analyze_resume",
     {
@@ -38,28 +52,19 @@ export function registerAnalyzeResumeTool(
     async (args: { job_id: string; resume_text?: string }) => {
       try {
         // Resolve resume text
-        let resumeContent = args.resume_text?.trim();
-
-        if (!resumeContent) {
-          const stored = await resumeService.getResume();
-          if (!stored) {
-            return {
-              content: [
-                {
-                  type: "text" as const,
-                  text:
-                    "No resume found. Either pass resume_text directly or save a resume " +
-                    "first using store_resume.",
-                },
-              ],
-              isError: true,
-            };
-          }
-          resumeContent = stored.content;
+        const resolved = await resolveResumeContent(
+          resumeService,
+          args.resume_text
+        );
+        if (!resolved.ok) {
+          return {
+            content: [{ type: "text" as const, text: resolved.error }],
+            isError: true,
+          };
         }
 
         const analysis = await resumeService.analyzeResume(
-          resumeContent,
+          resolved.content,
           args.job_id
         );
 
@@ -92,26 +97,11 @@ export function registerAnalyzeResumeTool(
       }
     }
   );
+
+  return ["analyze_resume"];
 }
 
-function formatAnalysisReport(analysis: {
-  matchScore: number;
-  subScores: {
-    yearsOfExp: number;
-    domainAlignment: number;
-    seniorLanguage: number;
-    careerNarrative: number;
-    keywordDensity: number;
-    formatting: number;
-  };
-  missingKeywords: Array<{ keyword: string; importance: string }>;
-  weakAlignment: string[];
-  domainAlignment: { score: number; notes: string };
-  experienceGap: { yearsRequired: number; yearsInRole: number; note: string };
-  atsRisks: string[];
-  senioritySignals: { level: string; evidence: string[] };
-  recommendedSkills: string[];
-}): string {
+function formatAnalysisReport(analysis: ResumeAnalysis): string {
   const sections: string[] = [];
 
   // Overall score with visual indicator
@@ -125,17 +115,17 @@ function formatAnalysisReport(analysis: {
   );
 
   // Score breakdown table
+  const scoreRows = Object.entries(SCORE_WEIGHTS).map(([key, weight]) => {
+    const score = analysis.subScores[key as keyof typeof analysis.subScores];
+    const label = DIMENSION_LABELS[key] ?? key;
+    return `| ${label} | ${score}/100 | ${Math.round(weight * 100)}% | ${Math.round(score * weight)} |`;
+  });
   sections.push(
     `## Score Breakdown`,
     ``,
     `| Dimension | Score | Weight | Weighted |`,
     `|-----------|-------|--------|----------|`,
-    `| Years of Experience | ${analysis.subScores.yearsOfExp}/100 | 20% | ${Math.round(analysis.subScores.yearsOfExp * 0.2)} |`,
-    `| Domain Alignment | ${analysis.subScores.domainAlignment}/100 | 20% | ${Math.round(analysis.subScores.domainAlignment * 0.2)} |`,
-    `| Senior-Level Language | ${analysis.subScores.seniorLanguage}/100 | 15% | ${Math.round(analysis.subScores.seniorLanguage * 0.15)} |`,
-    `| Career Narrative | ${analysis.subScores.careerNarrative}/100 | 15% | ${Math.round(analysis.subScores.careerNarrative * 0.15)} |`,
-    `| ATS Keyword Density | ${analysis.subScores.keywordDensity}/100 | 15% | ${Math.round(analysis.subScores.keywordDensity * 0.15)} |`,
-    `| Formatting | ${analysis.subScores.formatting}/100 | 15% | ${Math.round(analysis.subScores.formatting * 0.15)} |`,
+    ...scoreRows,
     `| **Total** | | **100%** | **${analysis.matchScore}/100** |`,
     ``,
   );
@@ -172,7 +162,7 @@ function formatAnalysisReport(analysis: {
     `## Experience Gap`,
     ``,
     `- **JD requires:** ~${analysis.experienceGap.yearsRequired}+ years`,
-    `- **Resume shows:** ~${analysis.experienceGap.yearsInRole}+ years`,
+    `- **Resume shows:** ~${analysis.experienceGap.yearsInResume}+ years`,
     `- **Assessment:** ${analysis.experienceGap.note}`,
     ``,
   );

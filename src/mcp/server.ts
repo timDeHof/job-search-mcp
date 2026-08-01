@@ -40,6 +40,7 @@ export function createMcpServer(
       sourceRegistry: deps.sourceRegistry,
       jobService: deps.jobService,
       dedupeService: deps.dedupeService,
+      scoringService: deps.scoringService,
     });
   registerApplicationTools(server, { jobService: deps.jobService });
   registerResumeTools(server, {

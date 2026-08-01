@@ -25,4 +25,4 @@ Each tool file exports `register<Name>Tool(server, ...deps)`. The barrel aggrega
 Resources follow the MCP ResourceTemplate pattern. Use `server.registerResource()` for static URIs and `new ResourceTemplate(...)` for parameterized ones.
 
 ### Dependency injection
-Tools and resources receive their dependencies through typed interfaces (e.g. `JobsToolDependencies`, `ResourceDependencies`). The server factory creates all services at the top level and distributes them. No global state or singletons.
+Tools and resources receive their dependencies through typed interfaces (e.g. `JobsToolDependencies`, `ResourceDependencies`). Application entry points (`src/index.ts`, `src/http-bridge.ts`) create all services at the top level and pass them into `createMcpServer()`; the server factory only distributes the provided dependencies to each tool and resource registration. No global state or singletons.

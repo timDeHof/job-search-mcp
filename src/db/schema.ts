@@ -61,7 +61,7 @@ export const resumes = sqliteTable(
       .$defaultFn(() => new Date().toISOString()),
   },
   (table) => [
-    index("idx_resumes_name").on(table.name),
+    uniqueIndex("idx_resumes_name").on(table.name),
   ]
 );
 

@@ -67,7 +67,7 @@ function registerStatsResources(
 async function buildStatsSummary(
   jobService: JobService
 ): Promise<Record<string, unknown>> {
-  const allJobs = await jobService.searchLocal({ query: "", limit: 1000 });
+  const allJobs = await jobService.searchLocal({ query: "" });
   const apps = await jobService.listApplications();
 
   // Count by source
@@ -118,31 +118,30 @@ function registerSavedJobResources(
       mimeType: "application/json",
     } satisfies ResourceMetadata,
     (async (uri) => {
-      const result = await deps.jobService.searchLocal({
-        query: "",
-        limit: 500,
-      });
+      const result = await deps.jobService.searchLocal({ query: "" });
 
       // Enrich with application status
-      const enriched = await Promise.all(
-        result.jobs.map(async (job) => {
-          const app = await deps.jobService.getApplication(job.id);
-          return {
-            id: job.id,
-            title: job.title,
-            company: job.company,
-            location: job.location,
-            source: job.source,
-            isRemote: job.isRemote,
-            salaryMin: job.salaryMin,
-            salaryMax: job.salaryMax,
-            url: job.url,
-            publishedAt: job.publishedAt,
-            savedAt: (job.raw as Record<string, unknown>)?.createdAt ?? null,
-            applicationStatus: app?.status ?? null,
-          };
-        })
+      const apps = await deps.jobService.getApplicationsByJobIds(
+        result.jobs.map((job) => job.id)
       );
+      const appByJob = new Map(apps.map((app) => [app.jobId, app]));
+      const enriched = result.jobs.map((job) => {
+        const app = appByJob.get(job.id);
+        return {
+          id: job.id,
+          title: job.title,
+          company: job.company,
+          location: job.location,
+          source: job.source,
+          isRemote: job.isRemote,
+          salaryMin: job.salaryMin,
+          salaryMax: job.salaryMax,
+          url: job.url,
+          publishedAt: job.publishedAt,
+          savedAt: (job.raw as Record<string, unknown>)?.createdAt ?? null,
+          applicationStatus: app?.status ?? null,
+        };
+      });
 
       return {
         contents: [
@@ -231,28 +230,31 @@ function registerApplicationResources(
       const apps = await deps.jobService.listApplications();
 
       // Enrich with job details
-      const enriched = await Promise.all(
-        apps.map(async (app) => {
-          const job = await deps.jobService.getJob(app.jobId);
-          return {
-            id: app.id,
-            jobId: app.jobId,
-            status: app.status,
-            notes: app.notes,
-            appliedAt: app.appliedAt,
-            createdAt: app.createdAt,
-            updatedAt: app.updatedAt,
-            job: job
-              ? {
-                  title: job.title,
-                  company: job.company,
-                  url: job.url,
-                  source: job.source,
-                }
-              : null,
-          };
-        })
+      const jobsById = new Map(
+        (
+          await deps.jobService.getJobsByIds(apps.map((app) => app.jobId))
+        ).map((job) => [job.id, job])
       );
+      const enriched = apps.map((app) => {
+        const job = jobsById.get(app.jobId);
+        return {
+          id: app.id,
+          jobId: app.jobId,
+          status: app.status,
+          notes: app.notes,
+          appliedAt: app.appliedAt,
+          createdAt: app.createdAt,
+          updatedAt: app.updatedAt,
+          job: job
+            ? {
+                title: job.title,
+                company: job.company,
+                url: job.url,
+                source: job.source,
+              }
+            : null,
+        };
+      });
 
       return {
         contents: [
@@ -313,27 +315,30 @@ function registerApplicationResources(
       );
 
       // Enrich with job details
-      const enriched = await Promise.all(
-        apps.map(async (app) => {
-          const job = await deps.jobService.getJob(app.jobId);
-          return {
-            id: app.id,
-            jobId: app.jobId,
-            notes: app.notes,
-            appliedAt: app.appliedAt,
-            createdAt: app.createdAt,
-            updatedAt: app.updatedAt,
-            job: job
-              ? {
-                  title: job.title,
-                  company: job.company,
-                  url: job.url,
-                  source: job.source,
-                }
-              : null,
-          };
-        })
+      const jobsById = new Map(
+        (
+          await deps.jobService.getJobsByIds(apps.map((app) => app.jobId))
+        ).map((job) => [job.id, job])
       );
+      const enriched = apps.map((app) => {
+        const job = jobsById.get(app.jobId);
+        return {
+          id: app.id,
+          jobId: app.jobId,
+          notes: app.notes,
+          appliedAt: app.appliedAt,
+          createdAt: app.createdAt,
+          updatedAt: app.updatedAt,
+          job: job
+            ? {
+                title: job.title,
+                company: job.company,
+                url: job.url,
+                source: job.source,
+              }
+            : null,
+        };
+      });
 
       return {
         contents: [

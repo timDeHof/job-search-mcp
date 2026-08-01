@@ -11,13 +11,12 @@ import { logger } from "../../../utils/logger.js";
 export function registerGetResumeTool(
   server: McpServer,
   resumeService: ResumeService
-): void {
+): string[] {
   server.registerTool(
     "get_resume",
     {
       description:
-        "Retrieve your stored resume. If no name is provided, returns the default resume. " +
-        "Use list_resumes to see all stored resumes.",
+        "Retrieve your stored resume. If no name is provided, returns the default resume.",
       inputSchema: z.object({
         name: z
           .string()
@@ -72,4 +71,6 @@ export function registerGetResumeTool(
       }
     }
   );
+
+  return ["get_resume"];
 }

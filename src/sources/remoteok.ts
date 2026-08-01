@@ -71,9 +71,13 @@ export function createRemoteOkSource(): JobSource {
             salaryMin: item.salary_min > 0 ? item.salary_min : null,
             salaryMax: item.salary_max > 0 ? item.salary_max : null,
             salaryRaw:
-              item.salary_min > 0 || item.salary_max > 0
-                ? `$${item.salary_min?.toLocaleString()} - $${item.salary_max?.toLocaleString()}`
-                : null,
+              item.salary_min > 0 && item.salary_max > 0
+                ? `$${item.salary_min.toLocaleString()} - $${item.salary_max.toLocaleString()}`
+                : item.salary_min > 0
+                  ? `$${item.salary_min.toLocaleString()}+`
+                  : item.salary_max > 0
+                    ? `Up to $${item.salary_max.toLocaleString()}`
+                    : null,
             description: truncate(
               item.description?.replace(/<[^>]*>/g, "") || "",
               500

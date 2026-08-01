@@ -87,6 +87,17 @@ interface GreenhouseApiResponse {
 }
 
 /**
+ * Short-TTL cache for board payloads, so repeat searches don't hammer the API.
+ */
+const BOARD_CACHE = new Map<
+  string,
+  { data: GreenhouseApiResponse | null; fetchedAt: number }
+>();
+const BOARD_CACHE_TTL_MS = 60_000;
+const MAX_BOARD_CONCURRENCY = 5;
+const BOARD_FETCH_TIMEOUT_MS = 30_000;
+
+/**
  * Greenhouse Job Board source.
  *
  * Greenhouse's API is per-company — there's no general search endpoint.
@@ -112,30 +123,67 @@ export function createGreenhouseSource(): JobSource {
         `Searching ${COMPANY_SLUGS.length} boards for: "${params.query}"`
       );
 
-      // Fetch all company boards in parallel
-      const results = await Promise.allSettled(
-        COMPANY_SLUGS.map((slug) =>
-          axios
-            .get<GreenhouseApiResponse>(
-              `${BASE_URL}/${slug}/jobs?content=true`,
-              { timeout: 15_000 }
-            )
-            .then((res) => ({ slug, data: res.data }))
-            .catch((err: unknown) => {
-              const msg =
-                err instanceof Error ? err.message : "Unknown error";
-              logger.debug("greenhouse", `Board "${slug}" failed: ${msg}`);
-              return { slug, data: null };
-            })
-        )
-      );
+      // Fetch all company boards with bounded concurrency, caching each briefly
+      async function fetchBoard(
+        slug: string
+      ): Promise<{ slug: string; data: GreenhouseApiResponse | null }> {
+        const cached = BOARD_CACHE.get(slug);
+        if (cached && Date.now() - cached.fetchedAt < BOARD_CACHE_TTL_MS) {
+          return { slug, data: cached.data };
+        }
+
+        try {
+          const res = await axios.get<GreenhouseApiResponse>(
+            `${BASE_URL}/${slug}/jobs?content=true`,
+            { timeout: 15_000 }
+          );
+          BOARD_CACHE.set(slug, { data: res.data, fetchedAt: Date.now() });
+          return { slug, data: res.data };
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : "Unknown error";
+          logger.debug("greenhouse", `Board "${slug}" failed: ${msg}`);
+          BOARD_CACHE.set(slug, { data: null, fetchedAt: Date.now() });
+          return { slug, data: null };
+        }
+      }
+
+      const results: { slug: string; data: GreenhouseApiResponse | null }[] = [];
+      let nextIndex = 0;
+
+      let deadlineHit = false;
+      let resolveDeadline: () => void = () => {};
+      const deadlineTimer = setTimeout(() => {
+        deadlineHit = true;
+        resolveDeadline();
+      }, BOARD_FETCH_TIMEOUT_MS);
+      const deadline = new Promise<void>((resolve) => {
+        resolveDeadline = resolve;
+      });
+
+      async function worker(): Promise<void> {
+        while (nextIndex < COMPANY_SLUGS.length && !deadlineHit) {
+          const slug = COMPANY_SLUGS[nextIndex++];
+          results.push(await fetchBoard(slug));
+        }
+      }
+
+      await Promise.race([
+        Promise.all(
+          Array.from(
+            { length: Math.min(MAX_BOARD_CONCURRENCY, COMPANY_SLUGS.length) },
+            () => worker()
+          )
+        ),
+        deadline,
+      ]);
+      clearTimeout(deadlineTimer);
 
       const allJobs: Job[] = [];
 
       for (const result of results) {
-        if (result.status !== "fulfilled" || !result.value.data) continue;
+        if (!result.data) continue;
 
-        const { slug, data } = result.value;
+        const { slug, data } = result;
         const jobs = data.jobs || [];
 
         for (const item of jobs) {
@@ -146,6 +194,8 @@ export function createGreenhouseSource(): JobSource {
 
           const departmentNames =
             item.departments?.map((d) => d.name).join(", ") || null;
+
+          if (!item.absolute_url) continue;
 
           allJobs.push({
             id: makeJobId("greenhouse", `${slug}_${item.id}`),

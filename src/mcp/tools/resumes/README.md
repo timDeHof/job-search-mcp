@@ -39,7 +39,7 @@ The scorer computes an overall 0-100 match score plus sub-scores. It also detect
 
 ## Tailoring
 
-`tailor_resume` is template-based — it weaves missing keywords into the summary section, reorders experience bullets to prioritize JD-relevant items, and restructures the skills section. It does not use an LLM.
+`tailor_resume` is template-based — it weaves missing and recommended JD keywords into the summary section and appends a "Suggested Skills to Add" section. It does not use an LLM.
 
 ## Cover Letters
 

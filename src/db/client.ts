@@ -106,7 +106,18 @@ function createTables(): void {
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
-
-    CREATE INDEX IF NOT EXISTS idx_resumes_name ON resumes(name);
   `);
+
+  // Enforce unique resume names. Pre-existing duplicate rows would fail the
+  // index creation, so rebuild it defensively and log instead of crashing.
+  try {
+    _sqlite.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_resumes_name ON resumes(name);
+    `);
+  } catch (err) {
+    logger.warn(
+      "db",
+      `Could not create unique index idx_resumes_name: ${(err as Error).message}`
+    );
+  }
 }

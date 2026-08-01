@@ -12,7 +12,7 @@ import { logger } from "../../../utils/logger.js";
 export function registerStoreResumeTool(
   server: McpServer,
   resumeService: ResumeService
-): void {
+): string[] {
   server.registerTool(
     "store_resume",
     {
@@ -23,11 +23,13 @@ export function registerStoreResumeTool(
       inputSchema: z.object({
         resume_text: z
           .string()
+          .max(100_000)
           .describe(
             "Full text of your resume (plain text or markdown format preferred)"
           ),
         name: z
           .string()
+          .max(200)
           .optional()
           .default("default")
           .describe("Optional label for this resume (e.g. 'default', 'v2', 'frontend-focus')"),
@@ -45,10 +47,20 @@ export function registerStoreResumeTool(
           };
         }
 
-        const resume = await resumeService.storeResume(
-          trimmed,
-          args.name ?? "default"
-        );
+        const name = (args.name ?? "default").trim();
+        if (!name) {
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: "Resume name cannot be empty or whitespace-only.",
+              },
+            ],
+            isError: true,
+          };
+        }
+
+        const resume = await resumeService.storeResume(trimmed, name);
 
         logger.info("tools/storeResume", `Stored resume "${resume.name}"`);
 
@@ -84,4 +96,6 @@ export function registerStoreResumeTool(
       }
     }
   );
+
+  return ["store_resume"];
 }

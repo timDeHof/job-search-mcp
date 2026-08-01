@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
 import { JobService } from "../../../services/jobService.js";
-import type { ApplicationStatus } from "../../../types/job.js";
+import { ApplicationStatusSchema, type ApplicationStatus } from "../../../types/job.js";
 import { logger } from "../../../utils/logger.js";
 
 /**
@@ -12,7 +12,7 @@ import { logger } from "../../../utils/logger.js";
 export function registerUpdateApplicationStatusTool(
   server: McpServer,
   jobService: JobService
-): void {
+): string[] {
   server.registerTool(
     "update_application_status",
     {
@@ -21,9 +21,7 @@ export function registerUpdateApplicationStatusTool(
         "Use this to mark jobs as applied, interviewing, offer, rejected, or archived.",
       inputSchema: z.object({
         job_id: z.string().describe("The job ID from search results or saved jobs"),
-        status: z
-          .enum(["saved", "applied", "interviewing", "offer", "rejected", "archived"])
-          .describe("New application status"),
+        status: ApplicationStatusSchema.describe("New application status"),
         notes: z.string().optional().describe("Optional notes about this application"),
       }),
     },
@@ -52,7 +50,7 @@ export function registerUpdateApplicationStatusTool(
         const app = await jobService.saveApplication({
           jobId: args.job_id,
           status: args.status,
-          notes: args.notes,
+          ...(args.notes !== undefined ? { notes: args.notes } : {}),
         });
 
         logger.info(
@@ -85,4 +83,6 @@ export function registerUpdateApplicationStatusTool(
       }
     }
   );
+
+  return ["update_application_status"];
 }

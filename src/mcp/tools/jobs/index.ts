@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import type { JobSource } from "../../../sources/types.js";
 import type { JobService } from "../../../services/jobService.js";
 import type { DedupeService } from "../../../services/dedupeService.js";
+import type { ScoringService } from "../../../services/scoringService.js";
 import { registerSearchJobsTool } from "./searchJobs.js";
 import { registerGetJobDetailsTool } from "./getJobDetails.js";
 import { registerSaveJobTool } from "./saveJob.js";
@@ -11,6 +12,7 @@ export interface JobsToolDependencies {
   sourceRegistry: Map<string, JobSource>;
   jobService: JobService;
   dedupeService: DedupeService;
+  scoringService: ScoringService;
 }
 
 /**
@@ -19,9 +21,11 @@ export interface JobsToolDependencies {
 export function registerJobsTools(
   server: McpServer,
   deps: JobsToolDependencies
-): void {
-  registerSearchJobsTool(server, deps.sourceRegistry, deps.dedupeService);
-  registerGetJobDetailsTool(server, deps.sourceRegistry);
-  registerSaveJobTool(server, deps.jobService);
-  registerListSavedJobsTool(server, deps.jobService);
+): string[] {
+  const names: string[] = [];
+  names.push(...registerSearchJobsTool(server, deps.sourceRegistry, deps.dedupeService, deps.scoringService));
+  names.push(...registerGetJobDetailsTool(server, deps.sourceRegistry));
+  names.push(...registerSaveJobTool(server, deps.jobService));
+  names.push(...registerListSavedJobsTool(server, deps.jobService));
+  return names;
 }

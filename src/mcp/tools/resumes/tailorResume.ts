@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
-import { ResumeService } from "../../../services/resumeService.js";
+import { ResumeService, type ResumeAnalysis } from "../../../services/resumeService.js";
+import { resolveResumeContent } from "./resolveResumeContent.js";
 import { logger } from "../../../utils/logger.js";
 
 /**
@@ -13,7 +14,7 @@ import { logger } from "../../../utils/logger.js";
 export function registerTailorResumeTool(
   server: McpServer,
   resumeService: ResumeService
-): void {
+): string[] {
   server.registerTool(
     "tailor_resume",
     {
@@ -48,24 +49,17 @@ export function registerTailorResumeTool(
         const format = args.format === "plain" ? "plain" : "markdown";
 
         // Resolve resume text
-        let resumeContent = args.resume_text?.trim();
-        if (!resumeContent) {
-          const stored = await resumeService.getResume();
-          if (!stored) {
-            return {
-              content: [
-                {
-                  type: "text" as const,
-                  text:
-                    "No resume found. Either pass resume_text directly or save a resume " +
-                    "first using store_resume.",
-                },
-              ],
-              isError: true,
-            };
-          }
-          resumeContent = stored.content;
+        const resolved = await resolveResumeContent(
+          resumeService,
+          args.resume_text
+        );
+        if (!resolved.ok) {
+          return {
+            content: [{ type: "text" as const, text: resolved.error }],
+            isError: true,
+          };
         }
+        const resumeContent = resolved.content;
 
         // Run analysis
         const analysis = await resumeService.analyzeResume(
@@ -132,6 +126,8 @@ export function registerTailorResumeTool(
       }
     }
   );
+
+  return ["tailor_resume"];
 }
 
 /**
@@ -143,14 +139,7 @@ export function registerTailorResumeTool(
  */
 function generateTailoredResume(
   resumeText: string,
-  analysis: {
-    matchScore: number;
-    missingKeywords: Array<{ keyword: string; importance: string }>;
-    recommendedSkills: string[];
-    experienceGap: { yearsRequired: number; yearsInRole: number; note: string };
-    domainAlignment: { score: number; notes: string };
-    senioritySignals: { level: string; evidence: string[] };
-  },
+  analysis: ResumeAnalysis,
   format: "markdown" | "plain"
 ): string {
   const lines: string[] = [];
@@ -179,9 +168,9 @@ function generateTailoredResume(
 
   // Craft a targeted summary that weaves in keywords
   const gapNote =
-    analysis.experienceGap.yearsInRole < analysis.experienceGap.yearsRequired
-      ? ` with ${analysis.experienceGap.yearsInRole}+ years of hands-on experience`
-      : ` with ${analysis.experienceGap.yearsInRole}+ years of experience`;
+    analysis.experienceGap.yearsInResume < analysis.experienceGap.yearsRequired
+      ? ` with ${analysis.experienceGap.yearsInResume}+ years of hands-on experience`
+      : ` with ${analysis.experienceGap.yearsInResume}+ years of experience`;
 
   const domainNote = analysis.domainAlignment.notes
     .replace(/^Matched \d+ domain terms?: /i, "")
@@ -191,10 +180,7 @@ function generateTailoredResume(
   const tailoredSummary = [
     `Results-driven software engineer${gapNote} in ${keywordPhrase}.`,
     domainNote ? `Domain expertise includes ${domainNote.toLowerCase()}.` : "",
-    existingSummary
-      .replace(/^[\s\S]*?(?=\n\n|\n#|\n##|$)/, "")
-      .slice(0, 200)
-      .trim(),
+    existingSummary.slice(0, 200).trim(),
   ]
     .filter(Boolean)
     .join(" ");
@@ -210,20 +196,30 @@ function generateTailoredResume(
     .map((s) => s.trim())
     .filter(Boolean);
 
-  // Merge missing keywords into skills
-  const allSkillItems = [
-    ...allKeywords.filter((kw) => !skillLines.some((s) => s.toLowerCase().includes(kw.toLowerCase()))),
-    ...skillLines,
-  ];
-
   if (format === "markdown") {
     lines.push(`## Skills`);
   } else {
     lines.push(`SKILLS`);
   }
   lines.push("");
-  lines.push(allSkillItems.join(" | "));
+  lines.push(skillLines.join(" | "));
   lines.push("");
+
+  // Suggest missing JD keywords separately rather than injecting them into the
+  // existing skills list, which would misrepresent the resume.
+  const missingSkillKeywords = allKeywords.filter(
+    (kw) => !skillLines.some((s) => s.toLowerCase().includes(kw.toLowerCase()))
+  );
+  if (missingSkillKeywords.length > 0) {
+    lines.push(
+      format === "markdown"
+        ? `## Suggested Skills to Add`
+        : `SUGGESTED SKILLS TO ADD`
+    );
+    lines.push("");
+    lines.push(missingSkillKeywords.join(" | "));
+    lines.push("");
+  }
 
   // ── Experience (try to preserve and note optimization hints) ──
   if (sections.experience) {
@@ -250,11 +246,17 @@ function generateTailoredResume(
   // ── Preserve remaining sections ──
   for (const [sectionName, sectionContent] of Object.entries(sections)) {
     if (
-      ["summary", "header", "skills", "experience", "_raw"].includes(sectionName)
+      ["summary", "header", "skills", "experience"].includes(sectionName)
     ) {
       continue;
     }
     if (!sectionContent) continue;
+
+    if (sectionName === "_raw") {
+      lines.push(sectionContent);
+      lines.push("");
+      continue;
+    }
 
     const label = sectionName.charAt(0).toUpperCase() + sectionName.slice(1);
     if (format === "markdown") {
@@ -280,22 +282,24 @@ function generateTailoredResume(
 /**
  * Split a resume into named sections based on common heading patterns.
  */
-function splitResumeSections(
+export function splitResumeSections(
   text: string
 ): Record<string, string> {
   const sections: Record<string, string> = {};
 
-  // Common section heading patterns
+  // Common section heading patterns. Each pattern is anchored to a line
+  // start (m flag) and to the end of the heading (allowing an optional colon
+  // or trailing whitespace), with an optional markdown prefix.
   const sectionPatterns = [
-    { name: "summary", patterns: [/^(?:professional\s+)?summary/i, /^about\s+me/i, /^profile/i, /^objective/i] },
-    { name: "skills", patterns: [/^skills/i, /^tech\s+(?:stack|skills)/i, /^technical\s+skills/i, /^core\s+competenc/i] },
-    { name: "experience", patterns: [/^experience/i, /^work\s+(?:experience|history)/i, /^employment/i, /^professional\s+experience/i] },
-    { name: "education", patterns: [/^education/i, /^academic/i, /^degree/i] },
-    { name: "projects", patterns: [/^projects/i, /^side\s+projects/i, /^open\s+source/i] },
-    { name: "certifications", patterns: [/^certifications/i, /^certificates/i, /^credentials/i] },
-    { name: "publications", patterns: [/^publications/i, /^talks/i, /^speaking/i] },
-    { name: "languages", patterns: [/^languages/i] },
-    { name: "interests", patterns: [/^interests/i, /^volunteer/i, /^community/i] },
+    { name: "summary", patterns: [/^#{0,6}\s*(?:professional\s+)?summary\s*:?\s*$/im, /^#{0,6}\s*about\s+me\s*:?\s*$/im, /^#{0,6}\s*profile\s*:?\s*$/im, /^#{0,6}\s*objective\s*:?\s*$/im] },
+    { name: "skills", patterns: [/^#{0,6}\s*skills\s*:?\s*$/im, /^#{0,6}\s*tech\s+(?:stack|skills)\s*:?\s*$/im, /^#{0,6}\s*technical\s+skills\s*:?\s*$/im, /^#{0,6}\s*core\s+competenc(?:y|ies)\s*:?\s*$/im] },
+    { name: "experience", patterns: [/^#{0,6}\s*experience\s*:?\s*$/im, /^#{0,6}\s*work\s+(?:experience|history)\s*:?\s*$/im, /^#{0,6}\s*employment\s*:?\s*$/im, /^#{0,6}\s*professional\s+experience\s*:?\s*$/im] },
+    { name: "education", patterns: [/^#{0,6}\s*education\s*:?\s*$/im, /^#{0,6}\s*academic\s*:?\s*$/im, /^#{0,6}\s*degree\s*:?\s*$/im] },
+    { name: "projects", patterns: [/^#{0,6}\s*projects\s*:?\s*$/im, /^#{0,6}\s*side\s+projects\s*:?\s*$/im, /^#{0,6}\s*open\s+source\s*:?\s*$/im] },
+    { name: "certifications", patterns: [/^#{0,6}\s*certifications?\s*:?\s*$/im, /^#{0,6}\s*certificates\s*:?\s*$/im, /^#{0,6}\s*credentials\s*:?\s*$/im] },
+    { name: "publications", patterns: [/^#{0,6}\s*publications\s*:?\s*$/im, /^#{0,6}\s*talks\s*:?\s*$/im, /^#{0,6}\s*speaking\s*:?\s*$/im] },
+    { name: "languages", patterns: [/^#{0,6}\s*languages\s*:?\s*$/im] },
+    { name: "interests", patterns: [/^#{0,6}\s*interests\s*:?\s*$/im, /^#{0,6}\s*volunteer\s*:?\s*$/im, /^#{0,6}\s*community\s*:?\s*$/im] },
     { name: "header", patterns: [/^\[name\]|^[\w\s]+\n[-=]+\n|^[A-Z][a-z]+ [A-Z][a-z]+$|^[A-Z][a-z]+\s[A-Z]\.?\s[A-Z][a-z]+/] },
   ];
 

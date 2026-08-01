@@ -1,6 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
 import type { JobSource } from "../../../sources/types.js";
+import { getAvailableSources } from "../../../sources/index.js";
 import { logger } from "../../../utils/logger.js";
 
 /**
@@ -12,7 +13,7 @@ import { logger } from "../../../utils/logger.js";
 export function registerGetJobDetailsTool(
   server: McpServer,
   sourceRegistry: Map<string, JobSource>
-): void {
+): string[] {
   server.registerTool(
     "get_job_details",
     {
@@ -29,7 +30,9 @@ export function registerGetJobDetailsTool(
 
       // Parse source prefix from job ID
       const sourceName = job_id.split("_")[0];
-      const source = sourceRegistry.get(sourceName);
+      const source = getAvailableSources(sourceRegistry).find(
+        (s) => s.name === sourceName
+      );
 
       if (!source) {
         return {
@@ -92,4 +95,6 @@ export function registerGetJobDetailsTool(
       }
     }
   );
+
+  return ["get_job_details"];
 }

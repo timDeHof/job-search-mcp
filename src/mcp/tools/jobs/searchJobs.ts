@@ -3,8 +3,29 @@ import { z } from "zod/v4";
 import type { JobSource } from "../../../sources/types.js";
 import { getAvailableSources } from "../../../sources/index.js";
 import type { DedupeService } from "../../../services/dedupeService.js";
-import { ScoringService } from "../../../services/scoringService.js";
+import type { ScoringService } from "../../../services/scoringService.js";
+import type { Job } from "../../../types/job.js";
 import { logger } from "../../../utils/logger.js";
+
+const SEARCH_TIMEOUT_MS = 30_000;
+
+function withTimeout<T>(promise: Promise<T>, ms: number, sourceName: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Source "${sourceName}" timed out after ${ms}ms`));
+    }, ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
 
 /**
  * Register the search_jobs tool.
@@ -15,9 +36,9 @@ import { logger } from "../../../utils/logger.js";
 export function registerSearchJobsTool(
   server: McpServer,
   sourceRegistry: Map<string, JobSource>,
-  dedupeService: DedupeService
-): void {
-  const scorer = new ScoringService();
+  dedupeService: DedupeService,
+  scoringService: ScoringService
+): string[] {
 
   server.registerTool(
     "search_jobs",
@@ -50,11 +71,18 @@ export function registerSearchJobsTool(
           ),
         limit: z
           .number()
+          .int()
+          .positive()
+          .min(1)
+          .max(50)
           .optional()
           .default(10)
           .describe("Number of results per source to return"),
         page: z
           .number()
+          .int()
+          .positive()
+          .min(1)
           .optional()
           .default(1)
           .describe("Page number of results"),
@@ -75,13 +103,18 @@ export function registerSearchJobsTool(
         : available;
 
       if (activeSources.length === 0) {
+        const requested = args.sources ?? [];
+        const hasAdzuna = requested.includes("adzuna");
         return {
           content: [
             {
               type: "text" as const,
-              text:
-                "No job sources are available. " +
-                "Check that your ADZUNA_APP_ID and ADZUNA_APP_KEY are configured.",
+              text: hasAdzuna
+                ? "No job sources are available. " +
+                  "Check that your ADZUNA_APP_ID and ADZUNA_APP_KEY are configured."
+                : "No matching job sources are configured. " +
+                  "Source-independent providers (remoteok, weworkremotely, jobicy) are available without API keys; " +
+                  "request one of those, or configure the credentials for the sources you asked for.",
             },
           ],
           isError: true,
@@ -96,14 +129,28 @@ export function registerSearchJobsTool(
       // Search all sources in parallel
       const results = await Promise.all(
         activeSources.map((source) =>
-          source.search({
-            query: args.query,
-            location: args.location,
-            country: args.country,
-            remoteOnly: args.remote_only,
-            limit: args.limit,
-            page: args.page,
-          })
+          withTimeout(
+            source.search({
+              query: args.query,
+              location: args.location,
+              country: args.country,
+              remoteOnly: args.remote_only,
+              limit: args.limit,
+              page: args.page,
+            }),
+            SEARCH_TIMEOUT_MS,
+            source.name
+          )
+            .catch((err) => {
+              const msg = err instanceof Error ? err.message : String(err);
+              logger.error("tools/searchJobs", `Source "${source.name}" failed: ${msg}`);
+              return {
+                source: source.name,
+                jobs: [] as Job[],
+                total: 0,
+                error: msg,
+              };
+            })
         )
       );
 
@@ -113,7 +160,7 @@ export function registerSearchJobsTool(
 
         // Deduplicate and score
         const uniqueJobs = dedupeService.deduplicate(allJobs);
-      const scored = scorer.score(uniqueJobs, {
+      const scored = scoringService.score(uniqueJobs, {
         query: args.query,
         location: args.location,
       });
@@ -145,4 +192,6 @@ export function registerSearchJobsTool(
       };
     }
   );
+
+  return ["search_jobs"];
 }

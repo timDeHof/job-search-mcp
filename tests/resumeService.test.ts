@@ -91,12 +91,12 @@ describe("ResumeService", () => {
     });
 
     it("updates an existing resume with the same name instead of duplicating", async () => {
-      await resumeService.storeResume("v1", "myresume");
-      await resumeService.storeResume("v2", "myresume");
+      const first = await resumeService.storeResume("v1", "myresume");
+      const updated = await resumeService.storeResume("v2", "myresume");
       const resumes = await resumeService.listResumes();
       expect(resumes).toHaveLength(1);
       expect(resumes[0].content).toBe("v2");
-      expect(resumes[0].createdAt).not.toBe(resumes[0].updatedAt);
+      expect(updated.createdAt).toBe(first.createdAt);
     });
 
     it("keeps multiple named resumes separate", async () => {
@@ -157,7 +157,7 @@ describe("ResumeService", () => {
       expect(analysis.domainAlignment).toHaveProperty("score");
       expect(analysis.domainAlignment).toHaveProperty("notes");
       expect(analysis.experienceGap).toHaveProperty("yearsRequired");
-      expect(analysis.experienceGap).toHaveProperty("yearsInRole");
+      expect(analysis.experienceGap).toHaveProperty("yearsInResume");
       expect(analysis.senioritySignals).toHaveProperty("level");
       expect(analysis.senioritySignals).toHaveProperty("evidence");
     });
@@ -204,7 +204,7 @@ describe("ResumeService", () => {
 
       const analysis = await resumeService.analyzeResume(WEAK_RESUME, "jd_4");
       expect(analysis.experienceGap.yearsRequired).toBe(5);
-      expect(analysis.experienceGap.yearsInRole).toBeLessThan(5);
+      expect(analysis.experienceGap.yearsInResume).toBeLessThan(5);
       expect(analysis.experienceGap.note).toContain("but JD asks for");
     });
 

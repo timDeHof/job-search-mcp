@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { sql } from "drizzle-orm";
+import { sql, eq } from "drizzle-orm";
 import { JobService } from "../src/services/jobService.js";
 import { initDatabase, closeDatabase, getDatabase } from "../src/db/client.js";
+import { jobs } from "../src/db/schema.js";
 import type { Job } from "../src/types/job.js";
 
 function makeJob(overrides: Partial<Job> = {}): Job {
@@ -124,9 +125,9 @@ describe("JobService", () => {
         makeJob({ id: "loc1", location: "New York, NY" }),
         makeJob({ id: "loc2", location: "London, UK" }),
       ]);
-      const { total } = await service.searchLocal({ query: "", location: "new york" });
+      const { total, jobs } = await service.searchLocal({ query: "", location: "new york" });
       expect(total).toBe(1);
-      expect((await service.searchLocal({ query: "", location: "new york" })).jobs[0].id).toBe("loc1");
+      expect(jobs[0].id).toBe("loc1");
     });
 
     it("filters remote-only", async () => {
@@ -134,9 +135,9 @@ describe("JobService", () => {
         makeJob({ id: "r1", isRemote: true }),
         makeJob({ id: "r2", isRemote: false }),
       ]);
-      const { total } = await service.searchLocal({ query: "", remoteOnly: true });
+      const { total, jobs } = await service.searchLocal({ query: "", remoteOnly: true });
       expect(total).toBe(1);
-      expect((await service.searchLocal({ query: "", remoteOnly: true })).jobs[0].id).toBe("r1");
+      expect(jobs[0].id).toBe("r1");
     });
 
     it("filters by source", async () => {
@@ -144,9 +145,9 @@ describe("JobService", () => {
         makeJob({ id: "src1", source: "adzuna" }),
         makeJob({ id: "src2", source: "remotive" }),
       ]);
-      const { total } = await service.searchLocal({ query: "", sources: ["remotive"] });
+      const { total, jobs } = await service.searchLocal({ query: "", sources: ["remotive"] });
       expect(total).toBe(1);
-      expect((await service.searchLocal({ query: "", sources: ["remotive"] })).jobs[0].id).toBe("src2");
+      expect(jobs[0].id).toBe("src2");
     });
 
     it("paginates with limit and page", async () => {
@@ -157,11 +158,23 @@ describe("JobService", () => {
         makeJob({ id: "p4" }),
         makeJob({ id: "p5" }),
       ]);
+
+      const db = getDatabase();
+      const ids = ["p1", "p2", "p3", "p4", "p5"];
+      for (let i = 0; i < ids.length; i++) {
+        await db
+          .update(jobs)
+          .set({ createdAt: `2026-07-0${i + 1}T00:00:00.000Z` })
+          .where(eq(jobs.id, ids[i]));
+      }
+
       const page1 = await service.searchLocal({ query: "", limit: 2, page: 1 });
       const page2 = await service.searchLocal({ query: "", limit: 2, page: 2 });
       expect(page1.jobs).toHaveLength(2);
       expect(page2.jobs).toHaveLength(2);
-      expect(page1.jobs[0].id).not.toBe(page2.jobs[0].id);
+      const page1Ids = page1.jobs.map((j) => j.id).sort();
+      const page2Ids = page2.jobs.map((j) => j.id).sort();
+      expect(page1Ids.filter((id) => page2Ids.includes(id))).toHaveLength(0);
       expect(page1.total).toBe(5);
     });
 

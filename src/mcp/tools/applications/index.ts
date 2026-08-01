@@ -12,6 +12,6 @@ export interface ApplicationToolDependencies {
 export function registerApplicationTools(
   server: McpServer,
   deps: ApplicationToolDependencies
-): void {
-  registerUpdateApplicationStatusTool(server, deps.jobService);
+): string[] {
+  return registerUpdateApplicationStatusTool(server, deps.jobService);
 }

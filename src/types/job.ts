@@ -1,3 +1,5 @@
+import { z } from "zod/v4";
+
 /**
  * Core domain types for the job-search-mcp system.
  *
@@ -57,13 +59,16 @@ export interface Job {
 }
 
 /** Tracking state for jobs a user has saved and applied to. */
-export type ApplicationStatus =
-  | "saved"
-  | "applied"
-  | "interviewing"
-  | "offer"
-  | "rejected"
-  | "archived";
+export const ApplicationStatusSchema = z.enum([
+  "saved",
+  "applied",
+  "interviewing",
+  "offer",
+  "rejected",
+  "archived",
+]);
+
+export type ApplicationStatus = z.infer<typeof ApplicationStatusSchema>;
 
 /** Persisted application record. */
 export interface Application {
@@ -83,6 +88,7 @@ export interface SearchParams {
   country?: string;
   remoteOnly?: boolean;
   sources?: string[];
+  jobIds?: string[];
   limit?: number;
   page?: number;
 }
@@ -110,7 +116,7 @@ export interface ResumeAnalysis {
   missingKeywords: Array<{ keyword: string; importance: "required" | "preferred" }>;
   weakAlignment: string[];
   domainAlignment: { score: number; notes: string };
-  experienceGap: { yearsRequired: number; yearsInRole: number; note: string };
+  experienceGap: { yearsRequired: number; yearsInResume: number; note: string };
   atsRisks: string[];
   senioritySignals: { level: string; evidence: string[] };
   recommendedSkills: string[];

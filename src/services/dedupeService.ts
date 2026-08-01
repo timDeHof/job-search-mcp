@@ -13,6 +13,15 @@ export type DedupeStrategy = "exact" | "fuzzy" | "none";
 const FUZZY_TITLE_THRESHOLD = 0.65;
 
 /**
+ * A job with its fuzzy-match inputs normalized once up front.
+ */
+interface NormalizedJob {
+  job: Job;
+  company: string;
+  titleTokens: Set<string>;
+}
+
+/**
  * DedupeService removes duplicate job listings from combined results.
  *
  * Strategies:
@@ -80,19 +89,40 @@ export class DedupeService {
   // ── Fuzzy strategy ──
 
   private deduplicateFuzzy(jobs: Job[]): Job[] {
-    const seen: Job[] = [];
+    // Normalize each job once up front so fuzzy comparisons stay cheap and consistent.
+    const normalized: NormalizedJob[] = jobs.map((job) => ({
+      job,
+      company: normalizeCompany(job.company),
+      titleTokens: tokenizeTitle(normalizeTitle(job.title)),
+    }));
+
+    // Group by normalized company so candidates are only compared within the same company.
+    const groups = new Map<string, NormalizedJob[]>();
+    for (const entry of normalized) {
+      const group = groups.get(entry.company);
+      if (group) {
+        group.push(entry);
+      } else {
+        groups.set(entry.company, [entry]);
+      }
+    }
+
     const result: Job[] = [];
 
-    for (const job of jobs) {
-      const isDuplicate = seen.some((existing) =>
-        this.isFuzzyDuplicate(job, existing)
-      );
+    for (const group of groups.values()) {
+      const seen: NormalizedJob[] = [];
 
-      if (!isDuplicate) {
-        seen.push(job);
-        result.push(job);
-      } else {
-        this.logRemoved(job);
+      for (const entry of group) {
+        const isDuplicate = seen.some((existing) =>
+          this.isFuzzyDuplicate(entry, existing)
+        );
+
+        if (!isDuplicate) {
+          seen.push(entry);
+          result.push(entry.job);
+        } else {
+          this.logRemoved(entry.job);
+        }
       }
     }
 
@@ -106,21 +136,16 @@ export class DedupeService {
    * 2. Title Jaccard similarity must meet threshold
    * 3. Locations must be compatible (token overlap or at least one unknown)
    */
-  private isFuzzyDuplicate(a: Job, b: Job): boolean {
+  private isFuzzyDuplicate(a: NormalizedJob, b: NormalizedJob): boolean {
     // Company must match after normalization
-    const companyA = normalizeCompany(a.company);
-    const companyB = normalizeCompany(b.company);
-    if (companyA !== companyB) return false;
+    if (a.company !== b.company) return false;
 
     // Title must meet similarity threshold
-    const titleSim = jaccardSimilarity(
-      normalizeTitle(a.title),
-      normalizeTitle(b.title)
-    );
+    const titleSim = jaccardFromSets(a.titleTokens, b.titleTokens);
     if (titleSim < FUZZY_TITLE_THRESHOLD) return false;
 
     // Location compatibility — tokens should overlap or one is unknown
-    if (this.locationsAreCompatible(a.location, b.location)) return true;
+    if (this.locationsAreCompatible(a.job.location, b.job.location)) return true;
 
     // If locations aren't compatible, check if the title match is very strong
     // (>= 0.9) to still consider it a duplicate — sometimes location data is poor
@@ -141,6 +166,8 @@ export class DedupeService {
 
     const tokensA = tokenizeLocation(locA);
     const tokensB = tokenizeLocation(locB);
+
+    if (tokensA.length === 0 && tokensB.length === 0) return true;
 
     return tokensA.some((t) => tokensB.includes(t));
   }
@@ -166,13 +193,15 @@ export class DedupeService {
  * Normalize a company name by stripping legal suffixes and common noise words.
  */
 function normalizeCompany(company: string): string {
-  return company
+  const normalized = company
     .toLowerCase()
     .trim()
     .replace(/\./g, "")
     .replace(/\b(inc|llc|ltd|corp|co|corporation|incorporated|limited|group|technologies|technology|tech|holding|holdings|saas|software|solutions|services|systems|international|intl|global|gmbh|ag|plc|sa|bv|nv|pty|lp|llp)\b/g, "")
     .replace(/\s+/g, " ")
     .trim();
+
+  return normalized.length > 0 ? normalized : company.trim().toLowerCase();
 }
 
 /**
@@ -199,8 +228,6 @@ function normalizeTitle(title: string): string {
     [/\bengr?\b/g, "engineer"],
     [/\bmgr\b/g, "manager"],
     [/\bdev\b/g, "developer"],
-    [/\bfe\b/g, "frontend"],
-    [/\bbe\b/g, "backend"],
     [/\bux\b/g, "user experience"],
     [/\bui\b/g, "user interface"],
     [/\bml\b/g, "machine learning"],
@@ -240,6 +267,7 @@ function tokenizeTitle(title: string): Set<string> {
   ]);
 
   const tokens = title
+    .toLowerCase()
     .replace(/[^a-z0-9\s]/g, " ")
     .split(/\s+/)
     .filter((t) => t.length > 0 && !stopWords.has(t));
@@ -269,9 +297,13 @@ function tokenizeLocation(location: string): string[] {
  * Compute Jaccard similarity between two strings (tokenized on words).
  */
 function jaccardSimilarity(a: string, b: string): number {
-  const setA = tokenizeTitle(a);
-  const setB = tokenizeTitle(b);
+  return jaccardFromSets(tokenizeTitle(a), tokenizeTitle(b));
+}
 
+/**
+ * Compute Jaccard similarity between two pre-tokenized title token sets.
+ */
+function jaccardFromSets(setA: Set<string>, setB: Set<string>): number {
   if (setA.size === 0 && setB.size === 0) return 1;
 
   let intersection = 0;

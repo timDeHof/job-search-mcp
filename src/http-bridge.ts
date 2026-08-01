@@ -32,6 +32,7 @@ import { logger, setLogLevel } from "./utils/logger.js";
 import { registerJobsTools } from "./mcp/tools/jobs/index.js";
 import { registerApplicationTools } from "./mcp/tools/applications/index.js";
 import { registerResumeTools } from "./mcp/tools/resumes/index.js";
+import { registerResources } from "./mcp/resources.js";
 
 // ── Bootstrap ──
 
@@ -68,20 +69,28 @@ const mcpServer = new McpServer({
   version: "1.0.0",
 });
 
-registerJobsTools(mcpServer, {
+const jobNames = registerJobsTools(mcpServer, {
   sourceRegistry,
   jobService,
   dedupeService,
+  scoringService,
 });
-registerApplicationTools(mcpServer, { jobService });
-registerResumeTools(mcpServer, {
+const applicationNames = registerApplicationTools(mcpServer, { jobService });
+const resumeNames = registerResumeTools(mcpServer, {
   resumeService,
   jobService,
 });
 
+registerResources(mcpServer, {
+  jobService,
+  sourceRegistry,
+});
+
+const toolCount =
+  jobNames.length + applicationNames.length + resumeNames.length;
 logger.info(
   "http-bridge",
-  "MCP server configured with 10 tools: jobs (4), applications (1), resumes (5)"
+  `MCP server configured with ${toolCount} tools: jobs (${jobNames.length}), applications (${applicationNames.length}), resumes (${resumeNames.length})`
 );
 
 // ── HTTP transport ──

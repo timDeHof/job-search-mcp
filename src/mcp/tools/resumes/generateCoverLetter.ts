@@ -1,7 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
-import { ResumeService } from "../../../services/resumeService.js";
+import { ResumeService, type ResumeAnalysis } from "../../../services/resumeService.js";
 import { JobService } from "../../../services/jobService.js";
+import { resolveResumeContent } from "./resolveResumeContent.js";
+import { splitResumeSections } from "./tailorResume.js";
 import { logger } from "../../../utils/logger.js";
 
 /**
@@ -14,7 +16,7 @@ export function registerGenerateCoverLetterTool(
   server: McpServer,
   resumeService: ResumeService,
   jobService: JobService
-): void {
+): string[] {
   server.registerTool(
     "generate_cover_letter",
     {
@@ -69,24 +71,17 @@ export function registerGenerateCoverLetterTool(
         }
 
         // Resolve resume text
-        let resumeContent = args.resume_text?.trim();
-        if (!resumeContent) {
-          const stored = await resumeService.getResume();
-          if (!stored) {
-            return {
-              content: [
-                {
-                  type: "text" as const,
-                  text:
-                    "No resume found. Either pass resume_text directly or save a resume " +
-                    "first using store_resume.",
-                },
-              ],
-              isError: true,
-            };
-          }
-          resumeContent = stored.content;
+        const resolved = await resolveResumeContent(
+          resumeService,
+          args.resume_text
+        );
+        if (!resolved.ok) {
+          return {
+            content: [{ type: "text" as const, text: resolved.error }],
+            isError: true,
+          };
         }
+        const resumeContent = resolved.content;
 
         // Run analysis for alignment points
         const analysis = await resumeService.analyzeResume(
@@ -146,6 +141,8 @@ export function registerGenerateCoverLetterTool(
       }
     }
   );
+
+  return ["generate_cover_letter"];
 }
 
 /**
@@ -153,26 +150,20 @@ export function registerGenerateCoverLetterTool(
  */
 function extractAlignmentPoints(
   resumeText: string,
-  analysis: {
-    experienceGap: { yearsInRole: number; note: string };
-    domainAlignment: { notes: string };
-    senioritySignals: { level: string };
-    recommendedSkills: string[];
-  }
+  analysis: ResumeAnalysis
 ): {
   yearsExperience: number;
   seniorityLevel: string;
   topSkills: string[];
   domainMatch: string;
+  domainScore: number;
 } {
-  // Gather top skills from resume (words appearing frequently after "skills" section)
-  const skillsSection = resumeText.match(
-    /skills[:\s]*([\s\S]*?)(?=\n\s*(?:experience|education|projects|work)\b)/i
-  );
+  // Gather top skills from the resume's skills section
+  const skillsSection = splitResumeSections(resumeText).skills;
 
   const topSkills: string[] = [];
   if (skillsSection) {
-    const raw = skillsSection[1];
+    const raw = skillsSection;
     // Extract individual skills (comma, pipe, or bullet separated)
     const items = raw
       .split(/[,|•·\n]+/)
@@ -188,11 +179,19 @@ function extractAlignmentPoints(
   }
 
   return {
-    yearsExperience: analysis.experienceGap.yearsInRole,
+    yearsExperience: analysis.experienceGap.yearsInResume,
     seniorityLevel: analysis.senioritySignals.level,
     topSkills,
     domainMatch: analysis.domainAlignment.notes || "",
+    domainScore: analysis.domainAlignment.score,
   };
+}
+
+function formatDomainMatch(notes: string): string {
+  return notes
+    .replace(/^Matched \d+ domain terms?: /i, "")
+    .replace(/\.{3}$/, "")
+    .trim();
 }
 
 /**
@@ -206,11 +205,17 @@ function generateCoverLetterText(
     seniorityLevel: string;
     topSkills: string[];
     domainMatch: string;
+    domainScore: number;
   },
   tone: string,
   format: "markdown" | "plain"
 ): string {
   const lines: string[] = [];
+  const topSkillsFallback = "modern software development practices";
+  const skillsPhrase =
+    alignment.topSkills.slice(0, 3).join(", ") || topSkillsFallback;
+  const skillsPhraseFour =
+    alignment.topSkills.slice(0, 4).join(", ") || topSkillsFallback;
 
   // Date
   const today = new Date().toLocaleDateString("en-US", {
@@ -239,22 +244,23 @@ function generateCoverLetterText(
 
   // Opening paragraph
   const openingTemplates: Record<string, string> = {
-    professional: `I am writing to express my strong interest in the ${jobTitle} position at ${company}. With ${alignment.yearsExperience}+ years of experience as a ${alignment.seniorityLevel}-level engineer and expertise in ${alignment.topSkills.slice(0, 3).join(", ")}, I am confident that my skills and experience align well with the requirements of this role.`,
-    enthusiastic: `I was thrilled to come across the ${jobTitle} opportunity at ${company}. As a passionate engineer with ${alignment.yearsExperience}+ years of hands-on experience and a deep expertise in ${alignment.topSkills.slice(0, 3).join(", ")}, I believe I would be a great fit for your team and am excited about the chance to contribute to ${company}'s success.`,
-    concise: `I am applying for the ${jobTitle} position at ${company}. With ${alignment.yearsExperience}+ years of ${alignment.seniorityLevel}-level engineering experience and proficiency in ${alignment.topSkills.slice(0, 3).join(", ")}, I am well-prepared to excel in this role and contribute immediately.`,
+    professional: `I am writing to express my strong interest in the ${jobTitle} position at ${company}. With ${alignment.yearsExperience}+ years of experience as a ${alignment.seniorityLevel}-level engineer and expertise in ${skillsPhrase}, I am confident that my skills and experience align well with the requirements of this role.`,
+    enthusiastic: `I was thrilled to come across the ${jobTitle} opportunity at ${company}. As a passionate engineer with ${alignment.yearsExperience}+ years of hands-on experience and a deep expertise in ${skillsPhrase}, I believe I would be a great fit for your team and am excited about the chance to contribute to ${company}'s success.`,
+    concise: `I am applying for the ${jobTitle} position at ${company}. With ${alignment.yearsExperience}+ years of ${alignment.seniorityLevel}-level engineering experience and proficiency in ${skillsPhrase}, I am well-prepared to excel in this role and contribute immediately.`,
   };
 
   lines.push(openingTemplates[tone] || openingTemplates.professional);
   lines.push(``);
 
   // Body paragraph 1 — domain alignment
-  if (alignment.domainMatch && !alignment.domainMatch.includes("No domain-specific")) {
+  if (alignment.domainScore > 0 && alignment.domainMatch) {
+    const domainClause = formatDomainMatch(alignment.domainMatch);
     lines.push(
-      `My background aligns well with the domain expertise required for this position. ${alignment.domainMatch} I have applied similar principles and technologies in previous roles, delivering measurable results through a combination of technical skill and domain understanding.`
+      `My background aligns well with the domain expertise required for this position. My experience spans ${domainClause}, where I have applied similar principles and technologies in previous roles, delivering measurable results through a combination of technical skill and domain understanding.`
     );
   } else {
     lines.push(
-      `Throughout my career, I have developed a versatile skill set that enables me to quickly adapt to new domains and technologies. My experience across ${alignment.topSkills.slice(0, 4).join(", ")} provides a strong foundation for contributing to ${company}'s engineering team from day one.`
+      `Throughout my career, I have developed a versatile skill set that enables me to quickly adapt to new domains and technologies. My experience across ${skillsPhraseFour} provides a strong foundation for contributing to ${company}'s engineering team from day one.`
     );
   }
   lines.push(``);
@@ -263,7 +269,7 @@ function generateCoverLetterText(
   const skillsList =
     alignment.topSkills.length > 0
       ? alignment.topSkills.slice(0, 5).join(", ")
-      : "modern software development practices";
+      : topSkillsFallback;
 
   lines.push(
     `What I would bring to ${company}:`.trim()
@@ -290,13 +296,8 @@ function generateCoverLetterText(
   );
   lines.push(``);
 
-  if (format === "markdown") {
-    lines.push(`Best regards,`);
-    lines.push(`[Your Name]`);
-  } else {
-    lines.push(`Best regards,`);
-    lines.push(`[Your Name]`);
-  }
+  lines.push(`Best regards,`);
+  lines.push(`[Your Name]`);
 
   return lines.join("\n");
 }

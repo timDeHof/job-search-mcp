@@ -68,7 +68,9 @@ export function createJobicySource(): JobSource {
         });
 
         const raw = response.data;
-        const jobItems: JobicyJobResult[] = raw?.jobs || [];
+        const jobItems: JobicyJobResult[] = (raw?.jobs || []).filter(
+          (item) => Boolean(item.url)
+        );
 
         const allJobs: Job[] = jobItems.map((item: JobicyJobResult) => {
           // Build a salary string from structured fields
@@ -109,7 +111,7 @@ export function createJobicySource(): JobSource {
             salaryRaw,
             description: truncate(plainDesc, 500),
             descriptionFull: item.jobDescription || null,
-            url: item.url || "",
+            url: item.url,
             publishedAt: item.pubDate || null,
             source: "jobicy",
             isRemote,

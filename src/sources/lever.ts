@@ -7,6 +7,16 @@ import { logger } from "../utils/logger.js";
 const BASE_URL = "https://api.lever.co/v0/postings";
 
 /**
+ * Display names for slugs that don't match simple capitalization.
+ */
+const COMPANY_NAMES: Record<string, string> = {
+  dbtlabs: "dbt Labs",
+  washingtonpost: "The Washington Post",
+  scaleai: "Scale AI",
+  netapp: "NetApp",
+};
+
+/**
  * Curated list of notable company slugs using Lever.
  * Extend this list to cover more companies.
  */
@@ -132,7 +142,9 @@ export function createLeverSource(): JobSource {
           allJobs.push({
             id: makeJobId("lever", `${slug}_${item.id}`),
             title: item.text || "Unknown Position",
-            company: slug.charAt(0).toUpperCase() + slug.slice(1),
+            company:
+              COMPANY_NAMES[slug] ||
+              slug.charAt(0).toUpperCase() + slug.slice(1),
             location: locationName || null,
             salaryMin: null,
             salaryMax: null,
@@ -144,7 +156,7 @@ export function createLeverSource(): JobSource {
             descriptionFull: item.description || null,
             url: item.hostedUrl,
             publishedAt: item.createdAt
-              ? new Date(item.createdAt * 1000).toISOString()
+              ? new Date(item.createdAt).toISOString()
               : null,
             source: "lever",
             isRemote,

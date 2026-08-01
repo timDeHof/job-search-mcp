@@ -1,7 +1,7 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod/v4";
 import { JobService } from "../../../services/jobService.js";
-import type { ApplicationStatus } from "../../../types/job.js";
+import { ApplicationStatusSchema } from "../../../types/job.js";
 import { logger } from "../../../utils/logger.js";
 
 /**
@@ -13,7 +13,7 @@ import { logger } from "../../../utils/logger.js";
 export function registerListSavedJobsTool(
   server: McpServer,
   jobService: JobService
-): void {
+): string[] {
   server.registerTool(
     "list_saved_jobs",
     {
@@ -23,10 +23,7 @@ export function registerListSavedJobsTool(
       inputSchema: z.object({
         query: z.string().optional().describe("Search in title, company, and description"),
         source: z.string().optional().describe("Filter by source (e.g. 'adzuna', 'remotive')"),
-        status: z
-          .enum(["saved", "applied", "interviewing", "offer", "rejected", "archived"])
-          .optional()
-          .describe("Filter by application status"),
+        status: ApplicationStatusSchema.optional().describe("Filter by application status"),
         remote_only: z
           .boolean()
           .optional()
@@ -37,44 +34,56 @@ export function registerListSavedJobsTool(
     async (args: {
       query?: string;
       source?: string;
-      status?: ApplicationStatus;
+      status?: z.infer<typeof ApplicationStatusSchema>;
       remote_only?: boolean;
       limit?: number;
     }) => {
       try {
-        // If a specific status is requested, list applications first
-        let applicationJobIds: Set<string> | undefined;
+        // Load all applications once and index by job ID
+        const apps = await jobService.listApplications();
+        const appByJob = new Map(apps.map((a) => [a.jobId, a]));
 
-        if (args.status) {
-          const apps = await jobService.listApplications(args.status);
-          applicationJobIds = new Set(apps.map((a) => a.jobId));
-        }
+        // When filtering by status, restrict the query to jobs that have an
+        // application in that status so the database applies the limit instead
+        // of loading the entire table and filtering in memory.
+        const statusJobIds = args.status
+          ? apps.filter((a) => a.status === args.status).map((a) => a.jobId)
+          : undefined;
 
         const result = await jobService.searchLocal({
           query: args.query ?? "",
           sources: args.source ? [args.source] : undefined,
           remoteOnly: args.remote_only,
+          jobIds: statusJobIds,
           limit: args.limit,
         });
 
         // Filter by application status if specified
         let jobs = result.jobs;
-        if (applicationJobIds) {
-          jobs = jobs.filter((j) => applicationJobIds!.has(j.id));
+        if (args.status) {
+          jobs = jobs.filter((j) => appByJob.get(j.id)?.status === args.status);
         }
 
-        // Enrich with application status
-        const enriched = await Promise.all(
-          jobs.map(async (job) => {
-            const app = await jobService.getApplication(job.id);
-            return {
-              ...job,
-              application_status: app?.status ?? null,
-              application_notes: app?.notes ?? null,
-              applied_at: app?.appliedAt ?? null,
-            };
-          })
-        );
+        // Enrich with application status from the in-memory map
+        const enriched = jobs.map((job) => {
+          const app = appByJob.get(job.id) ?? null;
+          return {
+            id: job.id,
+            title: job.title,
+            company: job.company,
+            location: job.location,
+            salary_min: job.salaryMin,
+            salary_max: job.salaryMax,
+            source: job.source,
+            is_remote: job.isRemote,
+            description: job.description,
+            url: job.url,
+            published_at: job.publishedAt,
+            application_status: app?.status ?? null,
+            application_notes: app?.notes ?? null,
+            applied_at: app?.appliedAt ?? null,
+          };
+        });
 
         logger.info(
           "tools/listSavedJobs",
@@ -115,4 +124,6 @@ export function registerListSavedJobsTool(
       }
     }
   );
+
+  return ["list_saved_jobs"];
 }

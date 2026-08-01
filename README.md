@@ -235,15 +235,22 @@ docker run -d --init --name job-search-mcp \
   -e ADZUNA_APP_ID=your_id \
   -e ADZUNA_APP_KEY=your_key \
   -e PORT=3456 \
+  -v "$(pwd)/data:/app/data" \
   job-search-mcp \
   node dist/http-bridge.js
 ```
+
+Mount `/app/data` to persist the SQLite database outside the container.
 
 ### Fly.io
 
 ```bash
 # Deploy to Fly.io using the included fly.toml
 fly launch --copy-config
+
+# Set required secrets before the first deploy
+fly secrets set ADZUNA_APP_ID=your_id ADZUNA_APP_KEY=your_key
+
 fly deploy
 ```
 
