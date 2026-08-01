@@ -113,6 +113,7 @@ export function createJobicySource(): JobSource {
             descriptionFull: item.jobDescription || null,
             url: item.url,
             publishedAt: item.pubDate || null,
+            createdAt: new Date().toISOString(),
             source: "jobicy",
             isRemote,
             category: item.jobIndustry?.[0] || null,

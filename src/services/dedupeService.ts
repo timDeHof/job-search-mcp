@@ -13,6 +13,13 @@ export type DedupeStrategy = "exact" | "fuzzy" | "none";
 const FUZZY_TITLE_THRESHOLD = 0.65;
 
 /**
+ * Strong-title fallback threshold — when locations aren't compatible, a title
+ * match this strong is still treated as a duplicate (location data is often
+ * poor or missing).
+ */
+const FUZZY_STRONG_TITLE_THRESHOLD = 0.9;
+
+/**
  * A job with its fuzzy-match inputs normalized once up front.
  */
 interface NormalizedJob {
@@ -62,14 +69,14 @@ export class DedupeService {
   // ── Exact strategy ──
 
   private deduplicateExact(jobs: Job[]): Job[] {
-    const seen = new Map<string, Job>();
+    const seen = new Set<string>();
     const result: Job[] = [];
 
     for (const job of jobs) {
       const key = this.makeExactKey(job);
 
       if (!seen.has(key)) {
-        seen.set(key, job);
+        seen.add(key);
         result.push(job);
       } else {
         this.logRemoved(job);
@@ -82,7 +89,7 @@ export class DedupeService {
 
   private makeExactKey(job: Job): string {
     const title = job.title.toLowerCase().trim();
-    const company = normalizeCompany(job.company);
+    const company = stripCompanySuffixes(job.company);
     return `${title}|${company}`;
   }
 
@@ -190,6 +197,26 @@ export class DedupeService {
 // ── Normalization helpers ──
 
 /**
+ * Strip only legal-entity suffixes from a company name, leaving meaningful
+ * descriptors (e.g. "Software", "Solutions") intact. Used for exact matching,
+ * where stripping those words would wrongly conflate distinct companies.
+ */
+function stripCompanySuffixes(company: string): string {
+  const normalized = company
+    .toLowerCase()
+    .trim()
+    .replace(/\./g, "")
+    .replace(
+      /\b(corp|corporation|inc|llc|ltd|co|incorporated|limited)\b/g,
+      ""
+    )
+    .replace(/\s+/g, " ")
+    .trim();
+
+  return normalized.length > 0 ? normalized : company.trim().toLowerCase();
+}
+
+/**
  * Normalize a company name by stripping legal suffixes and common noise words.
  */
 function normalizeCompany(company: string): string {
@@ -234,8 +261,8 @@ function normalizeTitle(title: string): string {
     [/\bai\b/g, "artificial intelligence"],
     [/\bqa\b/g, "quality assurance"],
     [/\bpm\b/g, "project manager"],
-    [/\bds\b(?!\s+style)/g, "data scientist"],
-    [/\bde\b(?!\s+\w+)/g, "data engineer"],
+    [/\bds\b/g, "data scientist"],
+    [/\bde\b/g, "data engineer"],
     [/\bmle\b/g, "machine learning engineer"],
   ];
 

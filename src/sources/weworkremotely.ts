@@ -3,6 +3,7 @@ import { XMLParser } from "fast-xml-parser";
 import type { Job, SearchParams } from "../types/job.js";
 import type { JobSource, SourceResult } from "./types.js";
 import { makeJobId, truncate } from "../utils/normalize.js";
+import { filterAndRank } from "./shared.js";
 import { logger } from "../utils/logger.js";
 
 const RSS_URL = "https://weworkremotely.com/remote-jobs.rss";
@@ -43,7 +44,6 @@ export function createWeworkremotelySource(): JobSource {
 
     async search(params: SearchParams): Promise<SourceResult> {
       const limit = params.limit || 10;
-      const queryLower = params.query?.toLowerCase() || "";
 
       logger.debug("weworkremotely", `Searching: "${params.query}"`);
 
@@ -99,6 +99,7 @@ export function createWeworkremotelySource(): JobSource {
             descriptionFull: plainDesc || null,
             url: link,
             publishedAt,
+            createdAt: new Date().toISOString(),
             source: "weworkremotely",
             isRemote: true, // All We Work Remotely listings are remote
             category,
@@ -112,27 +113,15 @@ export function createWeworkremotelySource(): JobSource {
           };
         });
 
-        // Client-side keyword filtering
-        const keywords = queryLower.split(/\s+/).filter(Boolean);
-        const filtered =
-          keywords.length > 0
-            ? allJobs.filter((job) => {
-                const text = [
-                  job.title.toLowerCase(),
-                  job.company.toLowerCase(),
-                  job.description?.toLowerCase() || "",
-                  ...job.tags.map((t) => t.toLowerCase()),
-                  job.location?.toLowerCase() || "",
-                ].join(" ");
-                return keywords.some((kw) => text.includes(kw));
-              })
-            : allJobs;
-
-        const jobs = filtered.slice(0, limit);
+        const { jobs, matched } = filterAndRank(
+          allJobs,
+          params.query,
+          limit
+        );
 
         logger.info(
           "weworkremotely",
-          `Found ${jobs.length} jobs for "${params.query}" (${filtered.length} matched, ${allJobs.length} total)`
+          `Found ${jobs.length} jobs for "${params.query}" (${matched} matched, ${allJobs.length} total)`
         );
 
         return {

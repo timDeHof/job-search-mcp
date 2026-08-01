@@ -150,9 +150,9 @@ function generateTailoredResume(
   // ── Summary / Header ──
   const existingSummary = sections.summary || sections.header || "";
   const keywordPhrase =
-    allKeywords.length > 0
-      ? allKeywords.slice(0, 3).join(", ")
-      : "";
+    analysis.matchedKeywords.length > 0
+      ? analysis.matchedKeywords.slice(0, 3).join(", ")
+      : allKeywords.slice(0, 3).join(", ");
 
   if (format === "markdown") {
     lines.push(`# [NAME]`);
@@ -196,14 +196,16 @@ function generateTailoredResume(
     .map((s) => s.trim())
     .filter(Boolean);
 
-  if (format === "markdown") {
-    lines.push(`## Skills`);
-  } else {
-    lines.push(`SKILLS`);
+  if (skillLines.length > 0) {
+    if (format === "markdown") {
+      lines.push(`## Skills`);
+    } else {
+      lines.push(`SKILLS`);
+    }
+    lines.push("");
+    lines.push(skillLines.join(" | "));
+    lines.push("");
   }
-  lines.push("");
-  lines.push(skillLines.join(" | "));
-  lines.push("");
 
   // Suggest missing JD keywords separately rather than injecting them into the
   // existing skills list, which would misrepresent the resume.
@@ -300,7 +302,7 @@ export function splitResumeSections(
     { name: "publications", patterns: [/^#{0,6}\s*publications\s*:?\s*$/im, /^#{0,6}\s*talks\s*:?\s*$/im, /^#{0,6}\s*speaking\s*:?\s*$/im] },
     { name: "languages", patterns: [/^#{0,6}\s*languages\s*:?\s*$/im] },
     { name: "interests", patterns: [/^#{0,6}\s*interests\s*:?\s*$/im, /^#{0,6}\s*volunteer\s*:?\s*$/im, /^#{0,6}\s*community\s*:?\s*$/im] },
-    { name: "header", patterns: [/^\[name\]|^[\w\s]+\n[-=]+\n|^[A-Z][a-z]+ [A-Z][a-z]+$|^[A-Z][a-z]+\s[A-Z]\.?\s[A-Z][a-z]+/] },
+    { name: "header", patterns: [/^\[name\]|^[\w\s]+\n[-=]+\n/] },
   ];
 
   // Find all section boundaries

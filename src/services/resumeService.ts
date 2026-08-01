@@ -43,6 +43,10 @@ export class ResumeService {
 
     const row = rows[0];
 
+    if (!row) {
+      throw new Error(`Failed to store resume "${name}": no row returned`);
+    }
+
     logger.info("resumeService", `Stored resume "${name}"`);
 
     return {
@@ -129,7 +133,7 @@ export class ResumeService {
 
     // ── Build keyword sets ──
 
-    const { requiredKeywords, preferredKeywords, allJdKeywords } =
+    const { requiredKeywords, preferredKeywords } =
       extractKeywords(jdText);
 
     const matchedRequired = requiredKeywords.filter((kw) =>
@@ -283,6 +287,9 @@ export class ResumeService {
           importance: "preferred" as const,
         })),
       ],
+      matchedKeywords: [
+        ...new Set([...matchedRequired, ...matchedPreferred]),
+      ],
       weakAlignment: buildWeakAlignment(
         matchedDomains,
         matchedRequired,
@@ -391,16 +398,22 @@ const DOMAIN_TERMS = [
   "payment", "stripe", "billing", "subscription", "invoicing",
 ];
 
+const keywordRegexCache = new Map<string, RegExp>();
+
 /**
  * Case-insensitive keyword match with Unicode word boundaries, so "junior"
  * does not match "juniors" and "java" does not match "javascript".
  */
 function containsKeyword(text: string, keyword: string): boolean {
-  const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = new RegExp(
-    `(^|[^\\p{L}\\p{N}])${escaped}([^\\p{L}\\p{N}]|$)`,
-    "iu"
-  );
+  let pattern = keywordRegexCache.get(keyword);
+  if (!pattern) {
+    const escaped = keyword.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    pattern = new RegExp(
+      `(^|[^\\p{L}\\p{N}])${escaped}([^\\p{L}\\p{N}]|$)`,
+      "iu"
+    );
+    keywordRegexCache.set(keyword, pattern);
+  }
   return pattern.test(text);
 }
 

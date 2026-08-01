@@ -3,6 +3,7 @@ import type { Job, SearchParams } from "../types/job.js";
 import type { JobSource, SourceResult } from "./types.js";
 import { makeJobId, truncate } from "../utils/normalize.js";
 import { logger } from "../utils/logger.js";
+import { fetchBoards, filterAndRank } from "./shared.js";
 
 const BASE_URL = "https://api.lever.co/v0/postings";
 
@@ -97,36 +98,36 @@ export function createLeverSource(): JobSource {
 
     async search(params: SearchParams): Promise<SourceResult> {
       const limit = params.limit || 10;
-      const queryLower = params.query?.toLowerCase() || "";
 
       logger.debug(
         "lever",
         `Searching ${COMPANY_SLUGS.length} boards for: "${params.query}"`
       );
 
-      // Fetch all company boards in parallel
-      const results = await Promise.allSettled(
-        COMPANY_SLUGS.map((slug) =>
-          axios
-            .get<LeverJobResult[]>(`${BASE_URL}/${slug}?mode=json`, {
-              timeout: 15_000,
-            })
-            .then((res) => ({ slug, data: res.data }))
-            .catch((err: unknown) => {
-              const msg =
-                err instanceof Error ? err.message : "Unknown error";
-              logger.debug("lever", `Board "${slug}" failed: ${msg}`);
-              return { slug, data: null };
-            })
-        )
-      );
+      const fetcher = async (slug: string): Promise<LeverJobResult[] | null> => {
+        try {
+          const res = await axios.get<LeverJobResult[]>(
+            `${BASE_URL}/${slug}?mode=json`,
+            { timeout: 15_000 }
+          );
+          return res.data;
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : "Unknown error";
+          logger.debug("lever", `Board "${slug}" failed: ${msg}`);
+          return null;
+        }
+      };
+
+      const results = await fetchBoards(COMPANY_SLUGS, fetcher, {
+        cachePrefix: "lever",
+      });
 
       const allJobs: Job[] = [];
 
       for (const result of results) {
-        if (result.status !== "fulfilled" || !result.value.data) continue;
+        if (!result.data) continue;
 
-        const { slug, data } = result.value;
+        const { board: slug, data } = result;
         const jobItems = Array.isArray(data) ? data : [];
 
         for (const item of jobItems) {
@@ -158,6 +159,7 @@ export function createLeverSource(): JobSource {
             publishedAt: item.createdAt
               ? new Date(item.createdAt).toISOString()
               : null,
+            createdAt: new Date().toISOString(),
             source: "lever",
             isRemote,
             category: departmentName,
@@ -168,33 +170,11 @@ export function createLeverSource(): JobSource {
       }
 
       // Filter by query keywords (client-side — Lever has no general search endpoint)
-      const keywords = queryLower.split(/\s+/).filter(Boolean);
-      const filtered =
-        keywords.length > 0
-          ? allJobs.filter((job) => {
-              const text = [
-                job.title.toLowerCase(),
-                job.company.toLowerCase(),
-                job.description?.toLowerCase() || "",
-                job.category?.toLowerCase() || "",
-              ].join(" ");
-              return keywords.some((kw) => text.includes(kw));
-            })
-          : allJobs;
-
-      // Sort by publishedAt (newest first)
-      filtered.sort((a, b) => {
-        if (!a.publishedAt && !b.publishedAt) return 0;
-        if (!a.publishedAt) return 1;
-        if (!b.publishedAt) return -1;
-        return b.publishedAt.localeCompare(a.publishedAt);
-      });
-
-      const jobs = filtered.slice(0, limit);
+      const { jobs, matched } = filterAndRank(allJobs, params.query, limit);
 
       logger.info(
         "lever",
-        `Found ${jobs.length} jobs for "${params.query}" across ${COMPANY_SLUGS.length} boards (${filtered.length} matched, ${allJobs.length} total)`
+        `Found ${jobs.length} jobs for "${params.query}" across ${COMPANY_SLUGS.length} boards (${matched} matched, ${allJobs.length} total)`
       );
 
       return {

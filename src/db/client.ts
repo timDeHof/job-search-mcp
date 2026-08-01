@@ -101,15 +101,18 @@ function createTables(): void {
 
     CREATE TABLE IF NOT EXISTS resumes (
       id TEXT PRIMARY KEY,
-      name TEXT NOT NULL DEFAULT 'default',
+      name TEXT NOT NULL DEFAULT 'default' UNIQUE,
       content TEXT NOT NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
   `);
 
-  // Enforce unique resume names. Pre-existing duplicate rows would fail the
-  // index creation, so rebuild it defensively and log instead of crashing.
+  // Enforce unique resume names. The UNIQUE column constraint above handles
+  // new tables; this index covers databases created before that constraint.
+  // IF NOT EXISTS only creates a missing index — it does not rebuild one that
+  // already exists, so duplicate rows (if any) surface here and are logged
+  // rather than crashing startup.
   try {
     _sqlite.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS idx_resumes_name ON resumes(name);

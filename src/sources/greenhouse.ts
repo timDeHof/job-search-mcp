@@ -3,6 +3,7 @@ import type { Job, SearchParams } from "../types/job.js";
 import type { JobSource, SourceResult } from "./types.js";
 import { makeJobId, truncate } from "../utils/normalize.js";
 import { logger } from "../utils/logger.js";
+import { fetchBoards, filterAndRank } from "./shared.js";
 
 const BASE_URL = "https://boards-api.greenhouse.io/v1/boards";
 
@@ -87,17 +88,6 @@ interface GreenhouseApiResponse {
 }
 
 /**
- * Short-TTL cache for board payloads, so repeat searches don't hammer the API.
- */
-const BOARD_CACHE = new Map<
-  string,
-  { data: GreenhouseApiResponse | null; fetchedAt: number }
->();
-const BOARD_CACHE_TTL_MS = 60_000;
-const MAX_BOARD_CONCURRENCY = 5;
-const BOARD_FETCH_TIMEOUT_MS = 30_000;
-
-/**
  * Greenhouse Job Board source.
  *
  * Greenhouse's API is per-company — there's no general search endpoint.
@@ -116,74 +106,38 @@ export function createGreenhouseSource(): JobSource {
 
     async search(params: SearchParams): Promise<SourceResult> {
       const limit = params.limit || 10;
-      const queryLower = params.query?.toLowerCase() || "";
 
       logger.debug(
         "greenhouse",
         `Searching ${COMPANY_SLUGS.length} boards for: "${params.query}"`
       );
 
-      // Fetch all company boards with bounded concurrency, caching each briefly
-      async function fetchBoard(
+      const fetcher = async (
         slug: string
-      ): Promise<{ slug: string; data: GreenhouseApiResponse | null }> {
-        const cached = BOARD_CACHE.get(slug);
-        if (cached && Date.now() - cached.fetchedAt < BOARD_CACHE_TTL_MS) {
-          return { slug, data: cached.data };
-        }
-
+      ): Promise<GreenhouseApiResponse | null> => {
         try {
           const res = await axios.get<GreenhouseApiResponse>(
             `${BASE_URL}/${slug}/jobs?content=true`,
             { timeout: 15_000 }
           );
-          BOARD_CACHE.set(slug, { data: res.data, fetchedAt: Date.now() });
-          return { slug, data: res.data };
+          return res.data;
         } catch (err: unknown) {
           const msg = err instanceof Error ? err.message : "Unknown error";
           logger.debug("greenhouse", `Board "${slug}" failed: ${msg}`);
-          BOARD_CACHE.set(slug, { data: null, fetchedAt: Date.now() });
-          return { slug, data: null };
+          return null;
         }
-      }
+      };
 
-      const results: { slug: string; data: GreenhouseApiResponse | null }[] = [];
-      let nextIndex = 0;
-
-      let deadlineHit = false;
-      let resolveDeadline: () => void = () => {};
-      const deadlineTimer = setTimeout(() => {
-        deadlineHit = true;
-        resolveDeadline();
-      }, BOARD_FETCH_TIMEOUT_MS);
-      const deadline = new Promise<void>((resolve) => {
-        resolveDeadline = resolve;
+      const results = await fetchBoards(COMPANY_SLUGS, fetcher, {
+        cachePrefix: "greenhouse",
       });
-
-      async function worker(): Promise<void> {
-        while (nextIndex < COMPANY_SLUGS.length && !deadlineHit) {
-          const slug = COMPANY_SLUGS[nextIndex++];
-          results.push(await fetchBoard(slug));
-        }
-      }
-
-      await Promise.race([
-        Promise.all(
-          Array.from(
-            { length: Math.min(MAX_BOARD_CONCURRENCY, COMPANY_SLUGS.length) },
-            () => worker()
-          )
-        ),
-        deadline,
-      ]);
-      clearTimeout(deadlineTimer);
 
       const allJobs: Job[] = [];
 
       for (const result of results) {
         if (!result.data) continue;
 
-        const { slug, data } = result;
+        const { board: slug, data } = result;
         const jobs = data.jobs || [];
 
         for (const item of jobs) {
@@ -212,6 +166,7 @@ export function createGreenhouseSource(): JobSource {
             descriptionFull: item.content || null,
             url: item.absolute_url,
             publishedAt: item.first_published || item.updated_at || null,
+            createdAt: new Date().toISOString(),
             source: "greenhouse",
             isRemote,
             category: departmentNames,
@@ -222,33 +177,11 @@ export function createGreenhouseSource(): JobSource {
       }
 
       // Filter by query keywords (client-side — Greenhouse has no general search endpoint)
-      const keywords = queryLower.split(/\s+/).filter(Boolean);
-      const filtered =
-        keywords.length > 0
-          ? allJobs.filter((job) => {
-              const text = [
-                job.title.toLowerCase(),
-                job.company.toLowerCase(),
-                job.description?.toLowerCase() || "",
-                job.category?.toLowerCase() || "",
-              ].join(" ");
-              return keywords.some((kw) => text.includes(kw));
-            })
-          : allJobs;
-
-      // Sort by publishedAt (newest first)
-      filtered.sort((a, b) => {
-        if (!a.publishedAt && !b.publishedAt) return 0;
-        if (!a.publishedAt) return 1;
-        if (!b.publishedAt) return -1;
-        return b.publishedAt.localeCompare(a.publishedAt);
-      });
-
-      const jobs = filtered.slice(0, limit);
+      const { jobs, matched } = filterAndRank(allJobs, params.query, limit);
 
       logger.info(
         "greenhouse",
-        `Found ${jobs.length} jobs for "${params.query}" across ${COMPANY_SLUGS.length} boards (${filtered.length} matched, ${allJobs.length} total)`
+        `Found ${jobs.length} jobs for "${params.query}" across ${COMPANY_SLUGS.length} boards (${matched} matched, ${allJobs.length} total)`
       );
 
       return {

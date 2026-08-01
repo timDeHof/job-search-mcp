@@ -14,8 +14,8 @@ data/*.sqlite-shm
 drizzle/
 
 # ── Environment ──
-.env
-.env.local
+.env*
+!.env.example
 
 # ── IDE ──
 .idea/
@@ -23,6 +23,9 @@ drizzle/
 *.swo
 *~
 .DS_Store
+
+# ── VCS ──
+.git/
 
 # ── Debug logs ──
 *.log

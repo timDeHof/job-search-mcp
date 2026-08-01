@@ -42,6 +42,9 @@ export interface Job {
   /** ISO-8601 publication date */
   publishedAt: string | null;
 
+  /** ISO-8601 timestamp of when the job was saved locally */
+  createdAt: string;
+
   /** Source identifier (e.g. "adzuna", "remotive", "indeed") */
   source: string;
 
@@ -91,6 +94,8 @@ export interface SearchParams {
   jobIds?: string[];
   limit?: number;
   page?: number;
+  /** When true, ignore the default limit and return every matching row. */
+  unbounded?: boolean;
 }
 
 /** A stored resume record. */
@@ -114,6 +119,7 @@ export interface ResumeAnalysis {
     formatting: number;
   };
   missingKeywords: Array<{ keyword: string; importance: "required" | "preferred" }>;
+  matchedKeywords: string[];
   weakAlignment: string[];
   domainAlignment: { score: number; notes: string };
   experienceGap: { yearsRequired: number; yearsInResume: number; note: string };

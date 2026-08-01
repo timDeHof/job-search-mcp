@@ -3,6 +3,8 @@ import type { ReadResourceCallback, ReadResourceTemplateCallback, ResourceMetada
 import type { JobSource } from "../sources/types.js";
 import { getAvailableSources } from "../sources/index.js";
 import { JobService } from "../services/jobService.js";
+import { ApplicationStatusSchema } from "../types/job.js";
+import type { Application, Job } from "../types/job.js";
 import { logger } from "../utils/logger.js";
 
 export interface ResourceDependencies {
@@ -22,16 +24,54 @@ export interface ResourceDependencies {
 export function registerResources(
   server: McpServer,
   deps: ResourceDependencies
-): void {
+): number {
   registerStatsResources(server, deps);
   registerSavedJobResources(server, deps);
   registerApplicationResources(server, deps);
   registerSourceResources(server, deps);
 
+  const resourceCount = 6;
   logger.info(
     "resources",
-    "Registered resources: stats/summary, saved/list, saved/{id}, applications/list, applications/by-status/{status}, sources/list"
+    `Registered ${resourceCount} resources: stats/summary, saved/list, saved/{id}, applications/list, applications/by-status/{status}, sources/list`
   );
+  return resourceCount;
+}
+
+/**
+ * Run a resource build function and wrap its result (or error) in an MCP
+ * content block, so every resource fails gracefully instead of throwing.
+ */
+async function toResourceResponse(
+  uri: { href: string },
+  build: () => Promise<unknown> | unknown
+): Promise<{
+  contents: Array<{ uri: string; mimeType: string; text: string }>;
+}> {
+  try {
+    const payload = await build();
+    return {
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: "application/json",
+          text: JSON.stringify(payload, null, 2),
+        },
+      ],
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.error("resources", `Failed to read resource ${uri.href}: ${message}`);
+    return {
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: "application/json",
+          text: JSON.stringify({ error: message }),
+        },
+      ],
+    };
+  }
 }
 
 // ── Stats ──
@@ -49,32 +89,20 @@ function registerStatsResources(
         "Aggregate statistics about saved jobs and applications across all sources",
       mimeType: "application/json",
     } satisfies ResourceMetadata,
-    (async (uri) => {
-      const stats = await buildStatsSummary(deps.jobService);
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(stats, null, 2),
-          },
-        ],
-      };
-    }) satisfies ReadResourceCallback,
+    (async (uri) =>
+      toResourceResponse(uri, async () =>
+        buildStatsSummary(deps.jobService)
+      )) satisfies ReadResourceCallback,
   );
 }
 
 async function buildStatsSummary(
   jobService: JobService
 ): Promise<Record<string, unknown>> {
-  const allJobs = await jobService.searchLocal({ query: "" });
-  const apps = await jobService.listApplications();
-
-  // Count by source
-  const bySource: Record<string, number> = {};
-  for (const job of allJobs.jobs) {
-    bySource[job.source] = (bySource[job.source] || 0) + 1;
-  }
+  const [stats, apps] = await Promise.all([
+    jobService.getStats(),
+    jobService.listApplications(),
+  ]);
 
   // Count by status
   const byStatus: Record<string, number> = {};
@@ -82,22 +110,14 @@ async function buildStatsSummary(
     byStatus[app.status] = (byStatus[app.status] || 0) + 1;
   }
 
-  // Remote vs on-site
-  const remoteCount = allJobs.jobs.filter((j) => j.isRemote).length;
-
-  // Jobs with salary data
-  const withSalary = allJobs.jobs.filter(
-    (j) => j.salaryMin !== null || j.salaryMax !== null
-  ).length;
-
   return {
-    totalSavedJobs: allJobs.total,
+    totalSavedJobs: stats.totalJobs,
     totalApplications: apps.length,
-    bySource,
+    bySource: stats.bySource,
     byStatus,
-    remoteCount,
-    onSiteCount: allJobs.total - remoteCount,
-    jobsWithSalary: withSalary,
+    remoteCount: stats.remoteCount,
+    onSiteCount: stats.totalJobs - stats.remoteCount,
+    jobsWithSalary: stats.jobsWithSalary,
     lastUpdated: new Date().toISOString(),
   };
 }
@@ -117,46 +137,35 @@ function registerSavedJobResources(
       description: "All job listings saved to the local database",
       mimeType: "application/json",
     } satisfies ResourceMetadata,
-    (async (uri) => {
-      const result = await deps.jobService.searchLocal({ query: "" });
+    (async (uri) =>
+      toResourceResponse(uri, async () => {
+        const result = await deps.jobService.searchLocal({ query: "" });
 
-      // Enrich with application status
-      const apps = await deps.jobService.getApplicationsByJobIds(
-        result.jobs.map((job) => job.id)
-      );
-      const appByJob = new Map(apps.map((app) => [app.jobId, app]));
-      const enriched = result.jobs.map((job) => {
-        const app = appByJob.get(job.id);
-        return {
-          id: job.id,
-          title: job.title,
-          company: job.company,
-          location: job.location,
-          source: job.source,
-          isRemote: job.isRemote,
-          salaryMin: job.salaryMin,
-          salaryMax: job.salaryMax,
-          url: job.url,
-          publishedAt: job.publishedAt,
-          savedAt: (job.raw as Record<string, unknown>)?.createdAt ?? null,
-          applicationStatus: app?.status ?? null,
-        };
-      });
+        // Enrich with application status
+        const apps = await deps.jobService.getApplicationsByJobIds(
+          result.jobs.map((job) => job.id)
+        );
+        const appByJob = new Map(apps.map((app) => [app.jobId, app]));
+        const enriched = result.jobs.map((job) => {
+          const app = appByJob.get(job.id);
+          return {
+            id: job.id,
+            title: job.title,
+            company: job.company,
+            location: job.location,
+            source: job.source,
+            isRemote: job.isRemote,
+            salaryMin: job.salaryMin,
+            salaryMax: job.salaryMax,
+            url: job.url,
+            publishedAt: job.publishedAt,
+            savedAt: job.createdAt ?? null,
+            applicationStatus: app?.status ?? null,
+          };
+        });
 
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(
-              { total: result.total, jobs: enriched },
-              null,
-              2
-            ),
-          },
-        ],
-      };
-    }) satisfies ReadResourceCallback,
+        return { total: result.total, jobs: enriched };
+      })) satisfies ReadResourceCallback,
   );
 
   // Single saved job by ID
@@ -168,49 +177,67 @@ function registerSavedJobResources(
       description: "Full details for a specific saved job listing",
       mimeType: "application/json",
     } satisfies ResourceMetadata,
-    (async (uri, variables) => {
-      const id = Array.isArray(variables.id) ? variables.id[0] : variables.id;
-      if (!id) {
-        return {
-          contents: [
-            {
-              uri: uri.href,
-              mimeType: "application/json",
-              text: JSON.stringify({ error: "Missing job ID" }),
-            },
-          ],
-        };
-      }
+    (async (uri, variables) =>
+      toResourceResponse(uri, async () => {
+        const id = Array.isArray(variables.id) ? variables.id[0] : variables.id;
+        if (!id) {
+          return { error: "Missing job ID" };
+        }
 
-      const job = await deps.jobService.getJob(id);
-      if (!job) {
-        return {
-          contents: [
-            {
-              uri: uri.href,
-              mimeType: "application/json",
-              text: JSON.stringify({ error: `Job "${id}" not found` }),
-            },
-          ],
-        };
-      }
+        const job = await deps.jobService.getJob(id);
+        if (!job) {
+          return { error: `Job "${id}" not found` };
+        }
 
-      const app = await deps.jobService.getApplication(id);
-
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify({ job, application: app }, null, 2),
-          },
-        ],
-      };
-    }) satisfies ReadResourceTemplateCallback,
+        const app = await deps.jobService.getApplication(id);
+        return { job, application: app };
+      })) satisfies ReadResourceTemplateCallback,
   );
 }
 
 // ── Applications ──
+
+interface EnrichedApplication {
+  id: string;
+  jobId: string;
+  status: Application["status"];
+  notes: string | null;
+  appliedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  job: {
+    title: string;
+    company: string;
+    url: string;
+    source: string;
+  } | null;
+}
+
+function enrichApplications(
+  apps: Application[],
+  jobsById: Map<string, Job>
+): EnrichedApplication[] {
+  return apps.map((app) => {
+    const job = jobsById.get(app.jobId);
+    return {
+      id: app.id,
+      jobId: app.jobId,
+      status: app.status,
+      notes: app.notes,
+      appliedAt: app.appliedAt,
+      createdAt: app.createdAt,
+      updatedAt: app.updatedAt,
+      job: job
+        ? {
+            title: job.title,
+            company: job.company,
+            url: job.url,
+            source: job.source,
+          }
+        : null,
+    };
+  });
+}
 
 function registerApplicationResources(
   server: McpServer,
@@ -226,50 +253,20 @@ function registerApplicationResources(
         "Full application pipeline with job details for each application",
       mimeType: "application/json",
     } satisfies ResourceMetadata,
-    (async (uri) => {
-      const apps = await deps.jobService.listApplications();
+    (async (uri) =>
+      toResourceResponse(uri, async () => {
+        const apps = await deps.jobService.listApplications();
 
-      // Enrich with job details
-      const jobsById = new Map(
-        (
-          await deps.jobService.getJobsByIds(apps.map((app) => app.jobId))
-        ).map((job) => [job.id, job])
-      );
-      const enriched = apps.map((app) => {
-        const job = jobsById.get(app.jobId);
-        return {
-          id: app.id,
-          jobId: app.jobId,
-          status: app.status,
-          notes: app.notes,
-          appliedAt: app.appliedAt,
-          createdAt: app.createdAt,
-          updatedAt: app.updatedAt,
-          job: job
-            ? {
-                title: job.title,
-                company: job.company,
-                url: job.url,
-                source: job.source,
-              }
-            : null,
-        };
-      });
+        // Enrich with job details
+        const jobsById = new Map(
+          (
+            await deps.jobService.getJobsByIds(apps.map((app) => app.jobId))
+          ).map((job) => [job.id, job])
+        );
+        const enriched = enrichApplications(apps, jobsById);
 
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(
-              { total: enriched.length, applications: enriched },
-              null,
-              2
-            ),
-          },
-        ],
-      };
-    }) satisfies ReadResourceCallback,
+        return { total: enriched.length, applications: enriched };
+      })) satisfies ReadResourceCallback,
   );
 
   // Applications by status
@@ -283,81 +280,36 @@ function registerApplicationResources(
       description: "Applications filtered by their current pipeline status",
       mimeType: "application/json",
     } satisfies ResourceMetadata,
-    (async (uri, variables) => {
-      const status = Array.isArray(variables.status)
-        ? variables.status[0]
-        : variables.status;
-      const validStatuses = [
-        "saved",
-        "applied",
-        "interviewing",
-        "offer",
-        "rejected",
-        "archived",
-      ] as const;
+    (async (uri, variables) =>
+      toResourceResponse(uri, async () => {
+        const status = Array.isArray(variables.status)
+          ? variables.status[0]
+          : variables.status;
+        const validStatuses = ApplicationStatusSchema.options;
 
-      if (!status || !validStatuses.includes(status as typeof validStatuses[number])) {
+        const parsed = status ? ApplicationStatusSchema.safeParse(status) : null;
+        if (!parsed || !parsed.success) {
+          return {
+            error: `Invalid status "${status}". Valid statuses: ${validStatuses.join(", ")}`,
+          };
+        }
+
+        const apps = await deps.jobService.listApplications(parsed.data);
+
+        // Enrich with job details
+        const jobsById = new Map(
+          (
+            await deps.jobService.getJobsByIds(apps.map((app) => app.jobId))
+          ).map((job) => [job.id, job])
+        );
+        const enriched = enrichApplications(apps, jobsById);
+
         return {
-          contents: [
-            {
-              uri: uri.href,
-              mimeType: "application/json",
-              text: JSON.stringify({
-                error: `Invalid status "${status}". Valid statuses: ${validStatuses.join(", ")}`,
-              }),
-            },
-          ],
+          status: parsed.data,
+          total: enriched.length,
+          applications: enriched,
         };
-      }
-
-      const apps = await deps.jobService.listApplications(
-        status as typeof validStatuses[number]
-      );
-
-      // Enrich with job details
-      const jobsById = new Map(
-        (
-          await deps.jobService.getJobsByIds(apps.map((app) => app.jobId))
-        ).map((job) => [job.id, job])
-      );
-      const enriched = apps.map((app) => {
-        const job = jobsById.get(app.jobId);
-        return {
-          id: app.id,
-          jobId: app.jobId,
-          notes: app.notes,
-          appliedAt: app.appliedAt,
-          createdAt: app.createdAt,
-          updatedAt: app.updatedAt,
-          job: job
-            ? {
-                title: job.title,
-                company: job.company,
-                url: job.url,
-                source: job.source,
-              }
-            : null,
-        };
-      });
-
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(
-              {
-                status,
-                total: enriched.length,
-                applications: enriched,
-              },
-              null,
-              2
-            ),
-          },
-        ],
-      };
-    }) satisfies ReadResourceTemplateCallback,
+      })) satisfies ReadResourceTemplateCallback,
   );
 }
 
@@ -376,35 +328,24 @@ function registerSourceResources(
       description: "All configured job sources and their availability status",
       mimeType: "application/json",
     } satisfies ResourceMetadata,
-    ((uri) => {
-      const available = getAvailableSources(deps.sourceRegistry);
-      const allSources = Array.from(deps.sourceRegistry.values());
+    (async (uri) =>
+      toResourceResponse(uri, async () => {
+        const available = getAvailableSources(deps.sourceRegistry);
+        const allSources = Array.from(deps.sourceRegistry.values());
 
-      const sources = allSources.map((s) => ({
-        name: s.name,
-        label: s.label,
-        requiresAuth: s.requiresAuth,
-        available: s.available,
-      }));
+        const sources = allSources.map((s) => ({
+          name: s.name,
+          label: s.label,
+          requiresAuth: s.requiresAuth,
+          available: s.available,
+        }));
 
-      return {
-        contents: [
-          {
-            uri: uri.href,
-            mimeType: "application/json",
-            text: JSON.stringify(
-              {
-                total: allSources.length,
-                available: available.length,
-                unavailable: allSources.length - available.length,
-                sources,
-              },
-              null,
-              2
-            ),
-          },
-        ],
-      };
-    }) satisfies ReadResourceCallback,
+        return {
+          total: allSources.length,
+          available: available.length,
+          unavailable: allSources.length - available.length,
+          sources,
+        };
+      })) satisfies ReadResourceCallback,
   );
 }

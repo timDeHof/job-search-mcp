@@ -82,19 +82,37 @@ src/
 
 ### Data Flow
 
+Two transport paths share the same services and MCP server factory:
+
 ```
-MCP Host (Claude Desktop, OpenCode, VS Code, Manus, etc.)
+stdio MCP Host (Claude Desktop, OpenCode, VS Code)
     │
     ▼
-src/index.ts ──→ loadConfig() ──→ initDatabase()
-    │                                    │
-    │                                    ▼
-    │                              src/services/*
-    │                              src/sources/*
+src/index.ts ──────┐
+                   │
+HTTP MCP Host (Manus, custom connectors)
     │
     ▼
-src/mcp/server.ts ──→ 10 tool handlers + 6 resource endpoints
-    │
+src/http-bridge.ts ────┐
+                       │
+                       ▼
+                loadConfig() ──→ initDatabase()
+                       │               │
+                       │               ▼
+                       │         src/services/*
+                       │         src/sources/*
+                       │
+                       ▼
+        src/mcp/server.ts (createMcpServer)
+                       │
+             ┌─────────┼─────────┐
+             ▼         ▼         ▼
+           jobs     apps      resumes
+        4 tools    1 tool    5 tools
+             └─────────┬─────────┘
+                       ▼
+             6 resource endpoints
+                       │
     ├── Jobs:      search_jobs → sources (parallel) → dedupe → score → return
     │              get_job_details → single source lookup
     │              save_job → jobService.saveJob()

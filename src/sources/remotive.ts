@@ -62,6 +62,7 @@ export function createRemotiveSource(): JobSource {
             descriptionFull: item.description || null,
             url: item.url,
             publishedAt: item.publication_date || null,
+            createdAt: new Date().toISOString(),
             source: "remotive",
             isRemote: true,
             category: item.category || null,

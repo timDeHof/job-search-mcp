@@ -36,28 +36,30 @@ export function createMcpServer(
   });
 
     // Register all domain tools
-    registerJobsTools(server, {
-      sourceRegistry: deps.sourceRegistry,
+    const toolNames = [
+      ...registerJobsTools(server, {
+        sourceRegistry: deps.sourceRegistry,
+        jobService: deps.jobService,
+        dedupeService: deps.dedupeService,
+        scoringService: deps.scoringService,
+      }),
+      ...registerApplicationTools(server, { jobService: deps.jobService }),
+      ...registerResumeTools(server, {
+        resumeService: deps.resumeService,
+        jobService: deps.jobService,
+      }),
+    ];
+
+    // Register all resources
+    const resourceCount = registerResources(server, {
       jobService: deps.jobService,
-      dedupeService: deps.dedupeService,
-      scoringService: deps.scoringService,
+      sourceRegistry: deps.sourceRegistry,
     });
-  registerApplicationTools(server, { jobService: deps.jobService });
-  registerResumeTools(server, {
-    resumeService: deps.resumeService,
-    jobService: deps.jobService,
-  });
 
-  // Register all resources
-  registerResources(server, {
-    jobService: deps.jobService,
-    sourceRegistry: deps.sourceRegistry,
-  });
-
-  logger.info(
-    "server",
-    "MCP server configured with 10 tools, 6 resources"
-  );
+    logger.info(
+      "server",
+      `MCP server configured with ${toolNames.length} tools, ${resourceCount} resources`
+    );
 
   return server;
 }

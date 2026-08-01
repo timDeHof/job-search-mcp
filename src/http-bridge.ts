@@ -18,7 +18,7 @@
  */
 
 import http from "node:http";
-import { McpServer, WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import type { EnvConfig } from "./config/env.js";
 import { loadConfig } from "./config/env.js";
 import { createSourceRegistry } from "./sources/index.js";
@@ -28,11 +28,7 @@ import { DedupeService } from "./services/dedupeService.js";
 import { ScoringService } from "./services/scoringService.js";
 import { initDatabase, closeDatabase } from "./db/client.js";
 import { logger, setLogLevel } from "./utils/logger.js";
-
-import { registerJobsTools } from "./mcp/tools/jobs/index.js";
-import { registerApplicationTools } from "./mcp/tools/applications/index.js";
-import { registerResumeTools } from "./mcp/tools/resumes/index.js";
-import { registerResources } from "./mcp/resources.js";
+import { createMcpServer } from "./mcp/server.js";
 
 // ── Bootstrap ──
 
@@ -64,34 +60,14 @@ if (availableSources.length === 0) {
 
 // ── Create MCP server and register tools ──
 
-const mcpServer = new McpServer({
-  name: "job-search-server",
-  version: "1.0.0",
-});
-
-const jobNames = registerJobsTools(mcpServer, {
+const mcpServer = createMcpServer({
+  config,
   sourceRegistry,
   jobService,
+  resumeService,
   dedupeService,
   scoringService,
 });
-const applicationNames = registerApplicationTools(mcpServer, { jobService });
-const resumeNames = registerResumeTools(mcpServer, {
-  resumeService,
-  jobService,
-});
-
-registerResources(mcpServer, {
-  jobService,
-  sourceRegistry,
-});
-
-const toolCount =
-  jobNames.length + applicationNames.length + resumeNames.length;
-logger.info(
-  "http-bridge",
-  `MCP server configured with ${toolCount} tools: jobs (${jobNames.length}), applications (${applicationNames.length}), resumes (${resumeNames.length})`
-);
 
 // ── HTTP transport ──
 

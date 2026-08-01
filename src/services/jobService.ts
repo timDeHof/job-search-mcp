@@ -4,6 +4,12 @@ import { jobs, applications } from "../db/schema.js";
 import type { Job, SearchParams, Application, ApplicationStatus } from "../types/job.js";
 import { logger } from "../utils/logger.js";
 
+/** Default row limit for searchLocal when the caller does not specify one. */
+const DEFAULT_LIMIT = 100;
+
+/** Max IDs per inArray query, kept below SQLite's variable limit (999). */
+const BATCH_SIZE = 500;
+
 /**
  * JobService handles persistence and retrieval of jobs and applications
  * from the local SQLite database.
@@ -35,12 +41,13 @@ export class JobService {
       updatedAt: new Date().toISOString(),
     };
 
-    // Upsert: insert or update on conflict
+    // Upsert: insert or update on conflict. jobs.id is a globally unique
+    // primary key, so it is the sole conflict target.
     await db
       .insert(jobs)
       .values(data)
       .onConflictDoUpdate({
-        target: [jobs.source, jobs.id],
+        target: jobs.id,
         set: {
           title: data.title,
           company: data.company,
@@ -87,11 +94,17 @@ export class JobService {
 
   /**
    * Get multiple jobs by ID.
+   *
+   * ID arrays are split into fixed-size chunks below SQLite's variable
+   * limit (999) so very large batches never exceed it.
    */
   async getJobsByIds(ids: string[]): Promise<Job[]> {
     if (ids.length === 0) return [];
     const db = getDatabase();
-    const rows = await db.select().from(jobs).where(inArray(jobs.id, ids));
+    const rows = [];
+    for (const chunk of chunkArray(ids, BATCH_SIZE)) {
+      rows.push(...(await db.select().from(jobs).where(inArray(jobs.id, chunk))));
+    }
     return rows.map(mapRowToJob);
   }
 
@@ -100,8 +113,8 @@ export class JobService {
    */
   async searchLocal(params: SearchParams): Promise<{ jobs: Job[]; total: number }> {
     const db = getDatabase();
-    const limit = params.limit;
-    const page = params.page || 1;
+    const limit = params.unbounded ? undefined : params.limit ?? DEFAULT_LIMIT;
+    const page = Math.max(1, Math.floor(params.page ?? 1));
 
     const conditions = [];
 
@@ -161,6 +174,48 @@ export class JobService {
     const db = getDatabase();
     const result = await db.delete(jobs).where(eq(jobs.id, id));
     return (result.changes ?? 0) > 0;
+  }
+
+  /**
+   * Aggregate statistics about saved jobs via SQL (no full-table materialization).
+   */
+  async getStats(): Promise<{
+    totalJobs: number;
+    bySource: Record<string, number>;
+    remoteCount: number;
+    jobsWithSalary: number;
+  }> {
+    const db = getDatabase();
+
+    const [totalRow, sourceRows, remoteRow, salaryRow] = await Promise.all([
+      db.select({ count: sql<number>`count(*)` }).from(jobs),
+      db
+        .select({ source: jobs.source, count: sql<number>`count(*)` })
+        .from(jobs)
+        .groupBy(jobs.source),
+      db
+        .select({ count: sql<number>`count(*)` })
+        .from(jobs)
+        .where(eq(jobs.isRemote, true)),
+      db
+        .select({ count: sql<number>`count(*)` })
+        .from(jobs)
+        .where(
+          sql`${jobs.salaryMin} IS NOT NULL OR ${jobs.salaryMax} IS NOT NULL`
+        ),
+    ]);
+
+    const bySource: Record<string, number> = {};
+    for (const row of sourceRows) {
+      bySource[row.source] = Number(row.count ?? 0);
+    }
+
+    return {
+      totalJobs: Number(totalRow[0]?.count ?? 0),
+      bySource,
+      remoteCount: Number(remoteRow[0]?.count ?? 0),
+      jobsWithSalary: Number(salaryRow[0]?.count ?? 0),
+    };
   }
 
   // ── Application tracking ──
@@ -255,14 +310,17 @@ export class JobService {
 
   /**
    * Get applications for multiple job IDs.
+   *
+   * ID arrays are split into fixed-size chunks below SQLite's variable
+   * limit (999) so very large batches never exceed it.
    */
   async getApplicationsByJobIds(jobIds: string[]): Promise<Application[]> {
     if (jobIds.length === 0) return [];
     const db = getDatabase();
-    const rows = await db
-      .select()
-      .from(applications)
-      .where(inArray(applications.jobId, jobIds));
+    const rows = [];
+    for (const chunk of chunkArray(jobIds, BATCH_SIZE)) {
+      rows.push(...(await db.select().from(applications).where(inArray(applications.jobId, chunk))));
+    }
     return rows.map(mapRowToApplication);
   }
 }
@@ -282,6 +340,7 @@ function mapRowToJob(row: typeof jobs.$inferSelect): Job {
     descriptionFull: row.descriptionFull,
     url: row.url,
     publishedAt: row.publishedAt,
+    createdAt: row.createdAt,
     source: row.source,
     isRemote: row.isRemote,
     category: row.category,
@@ -320,4 +379,12 @@ function parseJsonRecord(val: string | null): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+function chunkArray<T>(arr: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < arr.length; i += size) {
+    chunks.push(arr.slice(i, i + size));
+  }
+  return chunks;
 }

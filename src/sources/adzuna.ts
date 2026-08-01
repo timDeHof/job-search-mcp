@@ -85,6 +85,7 @@ export function createAdzunaSource(config: EnvConfig): JobSource {
             descriptionFull: item.description || null,
             url: item.redirect_url,
             publishedAt: item.created || null,
+            createdAt: new Date().toISOString(),
             source: "adzuna",
             isRemote: false,
             category: item.category?.label || item.category?.tag || null,

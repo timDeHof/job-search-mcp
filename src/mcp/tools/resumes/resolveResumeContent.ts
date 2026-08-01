@@ -11,20 +11,20 @@ export type ResolvedResume =
  */
 export async function resolveResumeContent(
   resumeService: ResumeService,
-  resumeText?: string
+  resumeText?: string,
+  resumeName?: string
 ): Promise<ResolvedResume> {
   const inline = resumeText?.trim();
   if (inline) {
     return { ok: true, content: inline };
   }
 
-  const stored = await resumeService.getResume();
+  const stored = await resumeService.getResume(resumeName);
   if (!stored) {
+    const label = resumeName ? `"${resumeName}"` : "No resume found";
     return {
       ok: false,
-      error:
-        "No resume found. Either pass resume_text directly or save a resume " +
-        "first using store_resume.",
+      error: `${label}. Either pass resume_text directly or save a resume first using store_resume.`,
     };
   }
 
