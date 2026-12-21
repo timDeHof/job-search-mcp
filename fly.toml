@@ -1,9 +1,10 @@
-# fly.toml app configuration file generated for job-search-mcp on 2026-07-29T09:22:53-04:00
+# fly.toml app configuration file
 #
 # See https://fly.io/docs/reference/configuration/ for information about how to use this file.
 #
 
-app = 'job-search-mcp'
+# Fly app names are unique across all of Fly. Replace this with your own.
+app = 'your-app'
 primary_region = 'iad'
 
 [build]
