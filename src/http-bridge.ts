@@ -13,10 +13,15 @@
  *   pnpm serve:http       # development
  *   node dist/http-bridge.js  # production (after pnpm build)
  *
+ * Every request except GET /health must send
+ * `Authorization: Bearer <MCP_AUTH_TOKEN>`. The server refuses to start
+ * without MCP_AUTH_TOKEN.
+ *
  * Or with Docker:
- *   docker run -p 3456:3456 -e ADZUNA_APP_ID=... -e ADZUNA_APP_KEY=... job-search-mcp
+ *   docker run -p 3456:3456 -e MCP_AUTH_TOKEN=... -e ADZUNA_APP_ID=... -e ADZUNA_APP_KEY=... job-search-mcp
  */
 
+import { createHash, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/server";
 import type { EnvConfig } from "./config/env.js";
@@ -35,6 +40,27 @@ import { createMcpServer } from "./mcp/server.js";
 const config: EnvConfig = loadConfig();
 setLogLevel(config.LOG_LEVEL);
 logger.info("http-bridge", "Job Search MCP Server (HTTP mode) starting");
+
+// ── Auth ──
+
+// This endpoint is reachable over the network, so it never runs open.
+const AUTH_TOKEN = process.env.MCP_AUTH_TOKEN ?? "";
+if (AUTH_TOKEN.length < 32) {
+  logger.error(
+    "http-bridge",
+    "MCP_AUTH_TOKEN must be set to at least 32 characters. Refusing to start."
+  );
+  process.exit(1);
+}
+
+const sha256 = (value: string): Buffer =>
+  createHash("sha256").update(value).digest();
+const EXPECTED_AUTHORIZATION = sha256(`Bearer ${AUTH_TOKEN}`);
+
+function isAuthorized(authorization: string | undefined): boolean {
+  // Hashing first gives timingSafeEqual the equal-length inputs it requires.
+  return timingSafeEqual(sha256(authorization ?? ""), EXPECTED_AUTHORIZATION);
+}
 
 initDatabase(config.DATABASE_PATH);
 logger.info("http-bridge", "Database initialized");
@@ -89,6 +115,16 @@ const httpServer = http.createServer(async (nodeReq, nodeRes) => {
     return;
   }
 
+  // Everything except the health check needs the token
+  if (!isAuthorized(nodeReq.headers.authorization)) {
+    nodeRes.writeHead(401, {
+      "Content-Type": "application/json",
+      "WWW-Authenticate": "Bearer",
+    });
+    nodeRes.end(JSON.stringify({ error: "Unauthorized" }));
+    return;
+  }
+
   // Only accept POST at /mcp
   if (nodeReq.method !== "POST" || nodeReq.url !== "/mcp") {
     nodeRes.writeHead(405, { "Content-Type": "application/json" });
@@ -116,7 +152,11 @@ const httpServer = http.createServer(async (nodeReq, nodeRes) => {
       headers[nodeReq.rawHeaders[i].toLowerCase()] = nodeReq.rawHeaders[i + 1];
     }
 
-    logger.debug("http-bridge", `Headers: ${JSON.stringify(headers)}`);
+    // Keep the token out of the logs
+    const loggedHeaders = JSON.stringify(headers, (key, value) =>
+      key === "authorization" ? "[redacted]" : value
+    );
+    logger.debug("http-bridge", `Headers: ${loggedHeaders}`);
 
     const webReq = new Request(`http://localhost:${PORT}/mcp`, {
       method: "POST",

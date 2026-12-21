@@ -155,6 +155,7 @@ Copy `.env.example` to `.env` and fill in the required values:
 |---|---|---|---|
 | `ADZUNA_APP_ID` | Yes | — | Adzuna API application ID |
 | `ADZUNA_APP_KEY` | Yes | — | Adzuna API key |
+| `MCP_AUTH_TOKEN` | HTTP mode only | — | Bearer token for `http-bridge`, at least 32 characters |
 | `DATABASE_PATH` | No | `./data/jobs.sqlite` | SQLite database path |
 | `DEFAULT_COUNTRY` | No | `us` | Default country for job searches |
 | `DEDUPE_STRATEGY` | No | `exact` | Duplicate detection: `exact`, `fuzzy`, or `none` |
@@ -252,6 +253,7 @@ docker run -d --init --name job-search-mcp \
   -p 3456:3456 \
   -e ADZUNA_APP_ID=your_id \
   -e ADZUNA_APP_KEY=your_key \
+  -e MCP_AUTH_TOKEN=your_token \
   -e PORT=3456 \
   -v "$(pwd)/data:/app/data" \
   job-search-mcp \
@@ -260,6 +262,8 @@ docker run -d --init --name job-search-mcp \
 
 Mount `/app/data` to persist the SQLite database outside the container.
 
+HTTP mode refuses to start without `MCP_AUTH_TOKEN` (at least 32 characters, for example from `openssl rand -hex 32`). Every request except `GET /health` must send `Authorization: Bearer <token>`.
+
 ### Fly.io
 
 ```bash
@@ -267,7 +271,7 @@ Mount `/app/data` to persist the SQLite database outside the container.
 fly launch --copy-config
 
 # Set required secrets before the first deploy
-fly secrets set ADZUNA_APP_ID=your_id ADZUNA_APP_KEY=your_key
+fly secrets set ADZUNA_APP_ID=your_id ADZUNA_APP_KEY=your_key MCP_AUTH_TOKEN=your_token
 
 fly deploy
 ```
@@ -297,7 +301,10 @@ The GitHub Actions workflow in `.github/workflows/fly-deploy.yml` automatically 
 {
   "mcpServers": {
     "job-search": {
-      "url": "https://your-app.fly.dev/mcp"
+      "url": "https://your-app.fly.dev/mcp",
+      "headers": {
+        "Authorization": "Bearer your_token"
+      }
     }
   }
 }
