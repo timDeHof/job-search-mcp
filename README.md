@@ -4,7 +4,7 @@ A modular, extensible MCP (Model Context Protocol) server for searching, saving,
 
 ## Features
 
-- **Multi-source job search** — Aggregate results from Adzuna and Remotive APIs with a unified interface. Stub patterns for Indeed and LinkedIn provide a template for adding more sources.
+- **Multi-source job search** — Aggregate results from seven sources (Adzuna, Remotive, Remote OK, Greenhouse, Lever, We Work Remotely, and Jobicy) with a unified interface. Stub patterns for Indeed and LinkedIn provide a template for adding more sources.
 - **Local persistence** — Save jobs to a local SQLite database via Drizzle ORM with automatic deduplication.
 - **Application tracking** — Track jobs through your pipeline: saved → applied → interviewing → offer → rejected → archived.
 - **Smart scoring** — Results are scored and ranked by relevance to your search query based on title, company, description, location, remote-friendliness, salary, and recency.
@@ -67,8 +67,14 @@ src/
 ├── sources/         # Job source adapters (plugin pattern)
 │   ├── types.ts     # JobSource interface
 │   ├── index.ts     # Source registry factory
+│   ├── shared.ts    # Keyword filter, sort and limit for sources without a search endpoint
 │   ├── adzuna.ts
 │   ├── remotive.ts
+│   ├── remoteok.ts
+│   ├── greenhouse.ts
+│   ├── lever.ts
+│   ├── weworkremotely.ts
+│   ├── jobicy.ts
 │   ├── indeed.ts    # Stub — ready for implementation
 │   └── linkedin.ts  # Stub — ready for implementation
 ├── types/           # Domain types
